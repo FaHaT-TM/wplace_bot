@@ -466,6 +466,9 @@ def test_control_tab_resume_bypasses_reanalysis_and_reset_clears_session(
             if "text" in kwargs:
                 self.text = kwargs["text"]
 
+        def configure(self, **kwargs: Any) -> None:
+            self.config(**kwargs)
+
         def insert(self, _pos: Any, value: str) -> None:
             self.lines.append(value)
 

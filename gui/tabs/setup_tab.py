@@ -74,7 +74,7 @@ class SetupTab:
         title_label = ctk.CTkLabel(
             card, text=title, **TITLE_LABEL_STYLE  # type: ignore[arg-type]
         )
-        title_label.config(font=("Segoe UI", 10, "bold"))
+        title_label.configure(font=("Segoe UI", 10, "bold"))
         title_label.pack(anchor="w", padx=12, pady=(10, 4))
         return card
 
@@ -312,7 +312,7 @@ Two counter regions are optional (they override the built-in presets):
         """Refresh fonts when scaling changes."""
         if hasattr(self, "instructions_label"):
             font = self.main_window.get_scaled_font(9)
-            self.instructions_label.config(font=font)
+            self.instructions_label.configure(font=font)
 
     def _query_monitors(self) -> list[MonitorInfo]:
         """Query connected monitors and update the display status indicator."""
@@ -323,14 +323,14 @@ Two counter regions are optional (they override the built-in presets):
                 _, _, vw, vh = compute_virtual_screen_bounds(monitors)
                 count = len(monitors)
                 noun = "display" if count == 1 else "displays"
-                monitor_label.config(
+                monitor_label.configure(
                     text=f"{count} {noun} detected (Virtual desktop: {vw}x{vh})",
                     text_color=COLORS["success"] if count > 1 else COLORS["info"],
                 )
             else:
                 sw = self.main_window.root.winfo_screenwidth()
                 sh = self.main_window.root.winfo_screenheight()
-                monitor_label.config(
+                monitor_label.configure(
                     text=f"Primary display ({sw}x{sh})", text_color=COLORS["info"]
                 )
         return monitors
@@ -373,13 +373,13 @@ Two counter regions are optional (they override the built-in presets):
                     monitors=monitors or None,
                 )
                 self.data_manager.canvas_region = valid_canvas
-                self.canvas_status.config(
+                self.canvas_status.configure(
                     text=self._format_region_text("Loaded", valid_canvas, monitors),
                     text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.canvas_region = None
-                self.canvas_status.config(
+                self.canvas_status.configure(
                     text="Saved region is on a disconnected monitor - reselect",
                     text_color=COLORS["warning"],
                 )
@@ -393,13 +393,13 @@ Two counter regions are optional (they override the built-in presets):
                     monitors=monitors or None,
                 )
                 self.data_manager.palette_region = valid_palette
-                self.palette_status.config(
+                self.palette_status.configure(
                     text=self._format_region_text("Loaded", valid_palette, monitors),
                     text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.palette_region = None
-                self.palette_status.config(
+                self.palette_status.configure(
                     text="Saved region is on a disconnected monitor - reselect",
                     text_color=COLORS["warning"],
                 )
@@ -414,13 +414,13 @@ Two counter regions are optional (they override the built-in presets):
                     min_dimension=MIN_COUNTER_REGION_DIMENSION,
                 )
                 self.data_manager.counter_idle_region = valid_idle
-                self.counter_idle_status.config(
+                self.counter_idle_status.configure(
                     text=self._format_region_text("Loaded", valid_idle, monitors),
                     text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.counter_idle_region = None
-                self.counter_idle_status.config(
+                self.counter_idle_status.configure(
                     text="Saved region is on a disconnected monitor - reselect",
                     text_color=COLORS["warning"],
                 )
@@ -435,13 +435,13 @@ Two counter regions are optional (they override the built-in presets):
                     min_dimension=MIN_COUNTER_REGION_DIMENSION,
                 )
                 self.data_manager.counter_paint_region = valid_paint
-                self.counter_paint_status.config(
+                self.counter_paint_status.configure(
                     text=self._format_region_text("Loaded", valid_paint, monitors),
                     text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.counter_paint_region = None
-                self.counter_paint_status.config(
+                self.counter_paint_status.configure(
                     text="Saved region is on a disconnected monitor - reselect",
                     text_color=COLORS["warning"],
                 )
@@ -468,7 +468,7 @@ Two counter regions are optional (they override the built-in presets):
         monitors = self._query_monitors()
         if region:
             self.data_manager.set_canvas_region(region)
-            self.canvas_status.config(
+            self.canvas_status.configure(
                 text=self._format_region_text("Selected", region, monitors),
                 text_color=COLORS["success"],
             )
@@ -491,7 +491,7 @@ Two counter regions are optional (they override the built-in presets):
         monitors = self._query_monitors()
         if region:
             self.data_manager.set_palette_region(region)
-            self.palette_status.config(
+            self.palette_status.configure(
                 text=self._format_region_text("Selected", region, monitors),
                 text_color=COLORS["success"],
             )
@@ -526,7 +526,7 @@ Two counter regions are optional (they override the built-in presets):
         monitors = self._query_monitors()
         if region:
             self.data_manager.set_counter_idle_region(region)
-            self.counter_idle_status.config(
+            self.counter_idle_status.configure(
                 text=self._format_region_text("Selected", region, monitors),
                 text_color=COLORS["success"],
             )
@@ -544,7 +544,7 @@ Two counter regions are optional (they override the built-in presets):
         monitors = self._query_monitors()
         if region:
             self.data_manager.set_counter_paint_region(region)
-            self.counter_paint_status.config(
+            self.counter_paint_status.configure(
                 text=self._format_region_text("Selected", region, monitors),
                 text_color=COLORS["success"],
             )
@@ -557,25 +557,25 @@ Two counter regions are optional (they override the built-in presets):
     def _check_ready_for_analysis(self) -> None:
         """Enable analysis button if both regions are selected, otherwise disable it."""
         if self.data_manager.canvas_region and self.data_manager.palette_region:
-            self.analyze_btn.config(state="normal")
+            self.analyze_btn.configure(state="normal")
         else:
-            self.analyze_btn.config(state="disabled")
+            self.analyze_btn.configure(state="disabled")
 
     def _analyze_regions(self) -> None:
         """Run analysis in a separate thread."""
-        self.analyze_btn.config(state="disabled", text="Analyzing...")
-        self.analysis_status.config(text="Running analysis...")
+        self.analyze_btn.configure(state="disabled", text="Analyzing...")
+        self.analysis_status.configure(text="Running analysis...")
         self.main_window.log_message("Starting analysis...")
         self.analysis_worker.start_analysis(self.message_queue)
 
     def _update_tolerance_label(self, value: str | float) -> None:
         """Update tolerance value display and save."""
-        self.tolerance_label.config(text=f"{int(float(value))}")
+        self.tolerance_label.configure(text=f"{int(float(value))}")
         self._debounced_save()
 
     def _update_delay_label(self, value: str | float) -> None:
         """Update delay value display and save."""
-        self.delay_label.config(text=f"{int(float(value))}")
+        self.delay_label.configure(text=f"{int(float(value))}")
         self._debounced_save()
 
     def _debounced_save(self) -> None:
@@ -588,8 +588,8 @@ Two counter regions are optional (they override the built-in presets):
 
     def on_analysis_complete(self, message: dict[str, Any]) -> None:
         """Handle analysis completion from main window."""
-        self.analyze_btn.config(state="normal", text="Analyze Canvas & Palette")
-        self.analysis_status.config(
+        self.analyze_btn.configure(state="normal", text="Analyze Canvas & Palette")
+        self.analysis_status.configure(
             text=(
                 f"Analysis complete! Pixel size: {message['pixel_size']}, "
                 f"Pixels: {message['pixel_count']}, Colors: {message['colors_found']}"
@@ -603,7 +603,7 @@ Two counter regions are optional (they override the built-in presets):
             tooltip = tk.Toplevel()
             tooltip.wm_overrideredirect(True)
             tooltip.wm_geometry(f"+{event.x_root + 15}+{event.y_root + 10}")
-            tooltip.config(bg="#11131B")
+            tooltip.configure(bg="#11131B")
 
             shadow_frame = tk.Frame(tooltip, bg="#0B0D14", bd=0)
             shadow_frame.pack(fill="both", expand=True, padx=(2, 0), pady=(2, 0))
@@ -643,5 +643,5 @@ Two counter regions are optional (they override the built-in presets):
 
     def on_analysis_error(self, message: dict[str, Any]) -> None:
         """Handle analysis error from main window."""
-        self.analyze_btn.config(state="normal", text="Analyze Canvas & Palette")
-        self.analysis_status.config(text=f"Analysis failed: {message['error']}")
+        self.analyze_btn.configure(state="normal", text="Analyze Canvas & Palette")
+        self.analysis_status.configure(text=f"Analysis failed: {message['error']}")
