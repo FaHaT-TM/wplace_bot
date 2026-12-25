@@ -296,6 +296,74 @@ def test_bot_worker_dry_run_moves_cursor_without_ever_clicking(tmp_path: Path) -
     assert diff_path.exists()
 
 
+def test_bot_worker_dry_run_completes_before_site_counter_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dry_run_complete must be enqueued BEFORE the site-counter sync.
+
+    A hung post-dry-run site-counter sync must not block the UI from learning the
+    dry-run finished and re-enabling the controls.
+    """
+    dm = DataManager(
+        colors_file=str(COLORS_JSON_PATH),
+        settings_file=str(tmp_path / "settings.json"),
+    )
+    dm.set_canvas_region((100, 100, 200, 200))
+    dm.set_palette_region((100, 350, 200, 50))
+    dm.set_analysis_results(
+        pixel_size=10,
+        pixel_map={
+            (25, 25): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+        color_position_map={(237, 28, 36): (120, 370)},
+    )
+
+    class DryRunTrackingMouse:
+        def __init__(self) -> None:
+            self.pos = types.SimpleNamespace(x=0, y=0)
+            self.moves: list[tuple[int, int]] = []
+
+        def position(self) -> Any:
+            return self.pos
+
+        def moveTo(self, x: int, y: int) -> None:
+            self.pos = types.SimpleNamespace(x=x, y=y)
+            self.moves.append((x, y))
+
+        def click(self, x: int, y: int) -> None:
+            raise AssertionError("click must never happen in dry-run")
+
+    mouse = DryRunTrackingMouse()
+    diff_path = tmp_path / "dry_run_worker.png"
+    worker = BotWorker(dm, mouse_controller=mouse, palette_switch_delay=0.0)
+
+    def _hanging_sync(phase: str, *args: Any, **kwargs: Any) -> None:
+        if phase == "after_paint":
+            raise RuntimeError("site counter sync hung")
+
+    monkeypatch.setattr(worker, "_sync_site_counter", _hanging_sync)
+
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {
+            "pixel_limit": 10,
+            "tolerance": 1,
+            "delay": 0,
+            "dry_run": True,
+            "diff_output_path": str(diff_path),
+        },
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=3.0)
+
+    message_types = []
+    while not msg_queue.empty():
+        message_types.append(msg_queue.get_nowait()["type"])
+    assert "dry_run_complete" in message_types
+
+
 def test_bot_worker_dry_run_stops_immediately_on_user_mouse_move(tmp_path: Path) -> None:
     """Moving the physical mouse during Dry-Run cancels cursor simulation and still emits diff report."""
     dm = DataManager(

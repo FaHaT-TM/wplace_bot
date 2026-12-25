@@ -472,6 +472,60 @@ def test_bot_worker_does_not_false_cancel_on_coordinate_space_offset() -> None:
     assert complete["total_painted"] == 3  # all pixels painted, no cancellation
 
 
+def test_bot_complete_enqueued_before_site_counter_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """bot_complete must be enqueued BEFORE the site-counter sync.
+
+    A hung/failing post-painting site-counter sync (capture/OCR) must never block
+    the UI from learning the run finished and re-enabling the Start button —
+    otherwise painting completes but the app cannot be restarted.
+    """
+    from core.bot_worker import BotWorker
+
+    dm = types.SimpleNamespace(
+        canvas_region=(100, 100, 500, 500),
+        palette_region=(100, 700, 400, 50),
+        color_position_map={(237, 28, 36): (120, 720)},
+        pixel_map={
+            (10, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+    )
+    pos = types.SimpleNamespace(x=0, y=0)
+
+    class StubMouse:
+        def position(self) -> types.SimpleNamespace:
+            return pos
+
+        def click(self, x: int, y: int) -> None:
+            pos.x, pos.y = x, y
+
+    worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
+
+    # Simulate a hung/failing POST-painting site-counter sync (the pre-painting
+    # "before_paint" sync returns None so painting can proceed).
+    def _hanging_sync(phase: str, *args: Any, **kwargs: Any) -> None:
+        if phase == "after_paint":
+            raise RuntimeError("site counter sync hung")
+
+    monkeypatch.setattr(worker, "_sync_site_counter", _hanging_sync)
+
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": True},
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=2.0)
+
+    message_types = []
+    while not msg_queue.empty():
+        message_types.append(msg_queue.get_nowait()["type"])
+    # bot_complete must be delivered even though the sync raised/hung.
+    assert "bot_complete" in message_types
+
+
 def test_bot_worker_handles_failsafe_exception_as_emergency_stop() -> None:
     """PyAutoGUI FailSafeException must stop gracefully with cancelled_by_mouse=True."""
     from core.bot_worker import BotWorker

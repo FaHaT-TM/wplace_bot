@@ -490,18 +490,9 @@ class BotWorker:
         stopped_user = self.stopped_by_user and not cancelled_by_mouse
 
         end_phase = "stopped" if (stopped_user or cancelled_by_mouse) else "after_paint"
-        self._sync_site_counter(
-            end_phase,
-            message_queue,
-            auto_sync_enabled=bool(settings.get("auto_sync_site_limit", False)),
-            generation=generation,
-        )
-
-        self.logger.info(
-            f"Dry-run complete: traced {total_simulated}/{plan.total_planned_pixels} pixels "
-            f"across {plan.active_color_switches} colors "
-            f"(ETA {format_duration(plan.estimated_seconds)}, 0 mouse clicks)"
-        )
+        # Enqueue completion BEFORE the (best-effort, potentially slow)
+        # site-counter sync so a hung capture/OCR call can never block the UI
+        # from learning the dry-run finished and re-enabling the controls.
         message_queue.put(
             {
                 "type": "dry_run_complete",
@@ -514,6 +505,18 @@ class BotWorker:
                 "cancelled_by_mouse": cancelled_by_mouse,
                 "generation": generation,
             }
+        )
+        self._sync_site_counter(
+            end_phase,
+            message_queue,
+            auto_sync_enabled=bool(settings.get("auto_sync_site_limit", False)),
+            generation=generation,
+        )
+
+        self.logger.info(
+            f"Dry-run complete: traced {total_simulated}/{plan.total_planned_pixels} pixels "
+            f"across {plan.active_color_switches} colors "
+            f"(ETA {format_duration(plan.estimated_seconds)}, 0 mouse clicks)"
         )
 
     def _simulate_planned_entry(
@@ -712,13 +715,11 @@ class BotWorker:
             end_phase = (
                 "stopped" if (stopped_user or cancelled_by_mouse) else "after_paint"
             )
-            self._sync_site_counter(
-                end_phase,
-                message_queue,
-                auto_sync_enabled=auto_sync_enabled,
-                generation=generation,
-            )
-
+            # Enqueue completion BEFORE the (best-effort, potentially slow)
+            # site-counter sync. A hung capture/OCR call must never block the UI
+            # from learning the run finished and re-enabling the Start button —
+            # otherwise painting appears to complete but the app cannot be
+            # restarted (is_running stays True, Start disabled).
             message_queue.put(
                 {
                     "type": "bot_complete",
@@ -728,6 +729,12 @@ class BotWorker:
                     "stopped_by_user": stopped_user,
                     "generation": generation,
                 }
+            )
+            self._sync_site_counter(
+                end_phase,
+                message_queue,
+                auto_sync_enabled=auto_sync_enabled,
+                generation=generation,
             )
 
         except Exception as exc:
@@ -740,12 +747,8 @@ class BotWorker:
                 self.logger.warning(
                     "PyAutoGUI fail-safe triggered - emergency stopping bot"
                 )
-                self._sync_site_counter(
-                    "stopped",
-                    message_queue,
-                    auto_sync_enabled=auto_sync_enabled,
-                    generation=generation,
-                )
+                # Enqueue completion BEFORE the best-effort site-counter sync
+                # (see normal-path comment) so a hung sync cannot block restart.
                 message_queue.put(
                     {
                         "type": "bot_complete",
@@ -755,6 +758,12 @@ class BotWorker:
                         "stopped_by_user": False,
                         "generation": generation,
                     }
+                )
+                self._sync_site_counter(
+                    "stopped",
+                    message_queue,
+                    auto_sync_enabled=auto_sync_enabled,
+                    generation=generation,
                 )
             else:
                 if total_pixels_painted > 0:
