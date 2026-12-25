@@ -15,7 +15,7 @@ on:
       release_tag:
         description: "Release tag to create or update (e.g. v1.0.4)"
         required: false
-        default: "v1.0.10"
+        default: "v1.0.11"
 
 permissions:
   contents: write
@@ -78,7 +78,7 @@ jobs:
           } elseif ("${{ inputs.release_tag }}" -ne "") {
             "${{ inputs.release_tag }}"
           } else {
-            "v1.0.10"
+            "v1.0.11"
           }
           Write-Host "::notice::Publish step started for tag $tag"
 
@@ -91,6 +91,8 @@ jobs:
           ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
           ### What's New in __TAG__
+          - **Hung-Worker Recovery & Stuck-Run Supersede**: Background analysis and painting workers could get stuck in blocking calls (screenshot, click, OCR), leaving `is_running` true, disabling all start/analyze buttons, and silently ignoring re-presses. Both workers now carry a generation token so a new start supersedes a stuck previous run, plus watchdog timers that force-stop analysis after 120s and a stalled bot after 90s of no progress — emitting an error and re-enabling the controls so Dry-Run, Painting, and Analysis always recover instead of freezing forever.
+          - **Pixel Limit Entry Width**: Widened the Bot Settings pixel-limit input from `width=8` to `width=10` so 4-digit limits (e.g. `5000`) are fully visible instead of showing only a single digit.
           - **CustomTkinter Progress-Bar Startup Fix**: `CTkProgressBar` does not accept a `maximum` keyword argument (the underlying widget rejects it), which crashed the app at launch. The `maximum` argument is removed, and progress updates now write a 0..1 fraction as `CTkProgressBar` expects, so the GUI starts cleanly and the progress bar tracks painting correctly on the Neverlose V4 CustomTkinter interface.
           - **CustomTkinter `configure()` Startup Fix**: CustomTkinter widgets reject `.config()` (raising `'config' is not implemented for CTk widgets`) and only implement `.configure()`. All widget property updates across the UI now use `.configure()`, so the GUI starts cleanly instead of crashing at launch on the Neverlose V4 CustomTkinter interface.
           - **CustomTkinter Startup Fix**: Corrected the CustomTkinter 6.0.0 widget keyword arguments that prevented the app from launching — `CTkSegmentedButton` now uses `values`/`unselected_hover_color`, `CTkCheckBox` uses `checkmark_color`, `CTkSwitch` uses `button_color`, and removed unsupported params (`border_color` on `CTkOptionMenu`, `track_color` on `CTkScrollbar`, `justify` on `CTkLabel`). The GUI now starts cleanly on the Neverlose V4 CustomTkinter interface.
