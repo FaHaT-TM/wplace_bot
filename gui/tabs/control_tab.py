@@ -151,7 +151,6 @@ class ControlTab:
         self.progress_bar = ctk.CTkProgressBar(
             status_frame,
             variable=self.progress_var,
-            maximum=100,
             progress_color=COLORS["element"],
             corner_radius=6,
         )
@@ -916,7 +915,8 @@ class ControlTab:
 
     def update_progress(self, progress: float, status_text: str) -> None:
         """Update progress bar and status."""
-        self.progress_var.set(progress)
+        # CTkProgressBar expects a 0..1 fraction; callers pass a 0..100 percentage.
+        self.progress_var.set(max(0.0, min(1.0, float(progress) / 100.0)))
         self.status_label.configure(text=status_text)
 
     def on_analysis_error(self, error_message: str) -> None:
@@ -961,7 +961,7 @@ class ControlTab:
                 if plan.total_planned_pixels > 0
                 else 100.0
             )
-            self.progress_var.set(pct)
+            self.progress_var.set(pct / 100.0)
 
         eta = format_duration(plan.estimated_seconds)
         if stopped_by_user:
