@@ -378,6 +378,48 @@ def test_control_tab_resume_bypasses_reanalysis_and_reset_clears_session(
     fake_msgbox.askyesno = lambda *_a, **_kw: True  # type: ignore[attr-defined]
     fake_ttk.Style = lambda: types.SimpleNamespace(configure=lambda *a, **kw: None)  # type: ignore[attr-defined]
 
+    class _FakeCTkWidget:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def pack(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def grid(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def config(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def configure(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def bind(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def winfo_children(self) -> list[Any]:
+            return []
+
+        def destroy(self) -> None:
+            pass
+
+        def set(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            return 0
+
+    fake_ctk = types.ModuleType("customtkinter")
+    for _ctk_name in (
+        "CTk", "CTkFrame", "CTkButton", "CTkLabel", "CTkSlider",
+        "CTkOptionMenu", "CTkComboBox", "CTkCheckBox", "CTkSwitch",
+        "CTkScrollbar", "CTkScrollableFrame", "CTkTextbox",
+        "CTkProgressbar", "CTkSegmentedButton",
+        "set_appearance_mode", "set_default_color_theme",
+    ):
+        setattr(fake_ctk, _ctk_name, _FakeCTkWidget)
+    monkeypatch.setitem(sys.modules, "customtkinter", fake_ctk)
+
     monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
     monkeypatch.setitem(sys.modules, "tkinter.ttk", fake_ttk)
     monkeypatch.setitem(sys.modules, "tkinter.messagebox", fake_msgbox)

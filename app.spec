@@ -28,6 +28,7 @@ HIDDEN_IMPORTS = [
     "gui.tabs.control_tab",
     "gui.tabs.preview_tab",
     "gui.tabs.setup_tab",
+    "customtkinter",
     "PIL._tkinter_finder",
 ]
 

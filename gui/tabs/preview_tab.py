@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import ttk
 from typing import Any
 
+import customtkinter as ctk
 import numpy as np
 from PIL import Image, ImageTk
 
@@ -15,6 +15,13 @@ from core.config import resolve_writable_path
 from core.image_analysis import DEFAULT_SIZE_DEBUG_IMAGE
 from core.paint_planner import DEFAULT_DRY_RUN_IMAGE
 from core.site_counter import DEFAULT_COUNTER_DEBUG_IMAGE
+from gui.theme import (
+    CARD_STYLE,
+    COLORS,
+    OPTION_MENU_STYLE,
+    SECONDARY_BUTTON_STYLE,
+    TITLE_LABEL_STYLE,
+)
 
 PREVIEW_MAX_WIDTH: int = 640
 PREVIEW_MAX_HEIGHT: int = 420
@@ -36,7 +43,7 @@ class PreviewTab:
         self.main_window = main_window
         self.data_manager = main_window.data_manager
 
-        self.frame = ttk.Frame(parent)
+        self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
         self.image_var = None
         self.image_label = None
@@ -52,58 +59,73 @@ class PreviewTab:
         self._create_image_frame()
         self._create_stats_frame()
 
+    def _card(self, title: str) -> ctk.CTkFrame:
+        """Create a rounded section card with a bold accent title."""
+        card = ctk.CTkFrame(self.frame, **CARD_STYLE)  # type: ignore[arg-type]
+        card.pack(fill="both", expand=True, padx=10, pady=5)
+        title_label = ctk.CTkLabel(
+            card, text=title, **TITLE_LABEL_STYLE  # type: ignore[arg-type]
+        )
+        title_label.configure(font=("Segoe UI", 10, "bold"))
+        title_label.pack(anchor="w", padx=12, pady=(10, 4))
+        return card
+
     def _create_image_frame(self) -> None:
         """Create image display frame."""
-        image_frame = ttk.LabelFrame(
-            self.frame, text="Debug & Dry-Run Images", padding=10
-        )
-        image_frame.pack(fill="both", expand=True, padx=10, pady=5)
+        image_frame = self._card("Debug & Dry-Run Images")
 
-        img_select_frame = ttk.Frame(image_frame)
-        img_select_frame.pack(fill="x", pady=5)
+        img_select_frame = ctk.CTkFrame(
+            image_frame, fg_color="transparent", corner_radius=0
+        )
+        img_select_frame.pack(fill="x", padx=12, pady=(0, 5))
 
         self.image_var = tk.StringVar(value="Dry-Run Diff")
-        image_combo = ttk.Combobox(
+        image_combo = ctk.CTkOptionMenu(
             img_select_frame,
-            textvariable=self.image_var,
             values=[
                 "Dry-Run Diff",
                 "Site Pixel Counter",
                 "Size Estimation",
                 "Palette Detection",
             ],
-            state="readonly",
+            command=lambda _value: self._load_debug_image(),
+            **OPTION_MENU_STYLE,  # type: ignore[arg-type]
         )
+        image_combo.set("Dry-Run Diff")
         image_combo.pack(side="left", padx=5)
-        image_combo.bind("<<ComboboxSelected>>", self._load_debug_image)
 
-        ttk.Button(
-            img_select_frame, text="Refresh", command=self._refresh_debug_images
+        ctk.CTkButton(
+            img_select_frame,
+            text="Refresh",
+            command=self._refresh_debug_images,
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         ).pack(side="left", padx=5)
 
-        legend_label = ttk.Label(
+        legend_label = ctk.CTkLabel(
             img_select_frame,
             text="Green = planned | Orange = deferred by limit | Gray = unchanged",
-            foreground="#9296A2",
+            text_color=COLORS["text_muted"],
         )
         legend_label.pack(side="right", padx=5)
 
-        self.image_label = ttk.Label(image_frame, text="No image selected")
+        self.image_label = ctk.CTkLabel(image_frame, text="No image selected")
         self.image_label.pack(expand=True)
 
     def _create_stats_frame(self) -> None:
         """Create statistics frame."""
-        stats_frame = ttk.LabelFrame(
-            self.frame, text="Analysis & Dry-Run Plan", padding=10
-        )
+        stats_frame = self._card("Analysis & Dry-Run Plan")
         stats_frame.pack(fill="x", padx=10, pady=5)
 
-        self.stats_text = tk.Text(stats_frame, height=10, state="disabled")
-        stats_scrollbar = ttk.Scrollbar(stats_frame, command=self.stats_text.yview)
-        self.stats_text.config(yscrollcommand=stats_scrollbar.set)
-
-        self.stats_text.pack(side="left", fill="both", expand=True)
-        stats_scrollbar.pack(side="right", fill="y")
+        self.stats_text = ctk.CTkTextbox(
+            stats_frame,
+            height=10,
+            state="disabled",
+            fg_color=COLORS["control_fg"],
+            text_color=COLORS["text"],
+            border_color=COLORS["border_strong"],
+            corner_radius=6,
+        )
+        self.stats_text.pack(fill="both", expand=True, padx=12, pady=(0, 10))
 
     def _display_pil_image(self, pil_img: Image.Image) -> None:
         """Resize ``pil_img`` to fit preview bounds and display it on ``image_label``."""
