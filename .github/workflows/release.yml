@@ -15,7 +15,7 @@ on:
       release_tag:
         description: "Release tag to create or update (e.g. v1.0.4)"
         required: false
-        default: "v1.0.8"
+        default: "v1.0.9"
 
 permissions:
   contents: write
@@ -78,7 +78,7 @@ jobs:
           } elseif ("${{ inputs.release_tag }}" -ne "") {
             "${{ inputs.release_tag }}"
           } else {
-            "v1.0.8"
+            "v1.0.9"
           }
           Write-Host "::notice::Publish step started for tag $tag"
 
@@ -91,6 +91,7 @@ jobs:
           ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
           ### What's New in __TAG__
+          - **CustomTkinter `configure()` Startup Fix**: CustomTkinter widgets reject `.config()` (raising `'config' is not implemented for CTk widgets`) and only implement `.configure()`. All widget property updates across the UI now use `.configure()`, so the GUI starts cleanly instead of crashing at launch on the Neverlose V4 CustomTkinter interface.
           - **CustomTkinter Startup Fix**: Corrected the CustomTkinter 6.0.0 widget keyword arguments that prevented the app from launching — `CTkSegmentedButton` now uses `values`/`unselected_hover_color`, `CTkCheckBox` uses `checkmark_color`, `CTkSwitch` uses `button_color`, and removed unsupported params (`border_color` on `CTkOptionMenu`, `track_color` on `CTkScrollbar`, `justify` on `CTkLabel`). The GUI now starts cleanly on the Neverlose V4 CustomTkinter interface.
           - **Neverlose V4 CustomTkinter Interface**: All legacy `ttk` widgets are replaced with CustomTkinter equivalents for a modern, high-contrast dark look — `CTkSlider` (tolerance, delay, pixel limit), `CTkOptionMenu` (paint mode, debug image, profile, sort), `CTkSwitch` (boolean settings), rounded `CTkCheckBox` palette toggles with a scrollable list, `CTkProgressbar`, and `CTkTextbox` logs. Section cards are rounded `CTkFrame`s with bold accent titles, and the tab bar is a flat `CTkSegmentedButton` (Setup / Color Control / Preview & Debug / Bot Control). The bright `#0095FF` accent is reserved for primary actions (Analyze Canvas & Palette, Start Painting, Sync with Site), while secondary buttons stay dark.
           - **Custom Dark Menu Bar & Titlebar**: A custom dark menu bar (`CTkFrame` `#080C14`) with File/View/Tools/Help buttons and dark dropdown menus replaces the native menu, eliminating the white strip at the top. On Windows the native title bar is now dark via `DwmSetWindowAttribute` (immersive dark mode + caption color), wrapping the whole window in the Neverlose V4 theme.
