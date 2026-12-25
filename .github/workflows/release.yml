@@ -15,7 +15,7 @@ on:
       release_tag:
         description: "Release tag to create or update (e.g. v1.0.4)"
         required: false
-        default: "v1.0.4"
+        default: "v1.0.7"
 
 permissions:
   contents: write
@@ -78,7 +78,7 @@ jobs:
           } elseif ("${{ inputs.release_tag }}" -ne "") {
             "${{ inputs.release_tag }}"
           } else {
-            "v1.0.6"
+            "v1.0.7"
           }
           Write-Host "::notice::Publish step started for tag $tag"
 
@@ -91,7 +91,8 @@ jobs:
           ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
           ### What's New in __TAG__
-          - **Unified Dark Theme Overhaul**: The whole interface now renders one consistent, high-contrast dark theme. The native Windows theme ignored custom colors on buttons, tabs, checkboxes, and sliders, leaving light system surfaces on the dark window and unreadable text. The UI now runs on the `clam` theme with fully dark-configured widgets (buttons, tabs, sliders, scrollbars, text fields) and readable text in every state.
+          - **Neverlose V4 CustomTkinter Interface**: All legacy `ttk` widgets are replaced with CustomTkinter equivalents for a modern, high-contrast dark look — `CTkSlider` (tolerance, delay, pixel limit), `CTkOptionMenu` (paint mode, debug image, profile, sort), `CTkSwitch` (boolean settings), rounded `CTkCheckBox` palette toggles with a scrollable list, `CTkProgressbar`, and `CTkTextbox` logs. Section cards are rounded `CTkFrame`s with bold accent titles, and the tab bar is a flat `CTkSegmentedButton` (Setup / Color Control / Preview & Debug / Bot Control). The bright `#0095FF` accent is reserved for primary actions (Analyze Canvas & Palette, Start Painting, Sync with Site), while secondary buttons stay dark.
+          - **Custom Dark Menu Bar & Titlebar**: A custom dark menu bar (`CTkFrame` `#080C14`) with File/View/Tools/Help buttons and dark dropdown menus replaces the native menu, eliminating the white strip at the top. On Windows the native title bar is now dark via `DwmSetWindowAttribute` (immersive dark mode + caption color), wrapping the whole window in the Neverlose V4 theme.
           - **Painting Speed Modes**: Three selectable painting speed modes on the **Bot Control** tab — **Turbo** (instant cursor moves, no click delay), **Balanced** (instant moves with your configured click delay), and **Precise** (smooth cursor movement with a longer click delay for maximum reliability). The selection is persisted to `user_settings.json`.
           - **Faster Pixel Placement & Neverlose-UI Restyle**: Pixel painting no longer pays PyAutoGUI's 100 ms global pause after every click, making placement significantly faster. The whole interface is restyled in a refined dark Neverlose-UI visual language (dark surfaces, blue accent, soft text) across all tabs.
           - **Manual Counter Region Selection**: Two optional drag-to-select counter regions in the **Setup** tab — **Counter Region (Before Painting)** and **Counter Region (After Painting)** — persisted to `user_settings.json` and saved on exit, overriding the built-in preset counter regions per lifecycle mode.
