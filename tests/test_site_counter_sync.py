@@ -939,3 +939,60 @@ def test_place_bot_gui_startup_sync_respects_auto_sync_switch(
     app_mod.PlaceBotGUI._trigger_startup_site_sync(fake_gui)
     assert sync_calls == ["startup"]
 
+
+
+def test_screenshot_serializes_concurrent_full_desktop_captures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent ``ImageGrab.grab(all_screens=True)`` calls must be serialized.
+
+    A superseded bot run's after-paint site-counter sync and a new run's
+    reanalysis both capture the full desktop. Two simultaneous
+    ``ImageGrab.grab(all_screens=True)`` calls can deadlock the Windows display
+    capture, hanging the reanalysis so its ``analysis_complete`` is never
+    delivered and the pending start can never proceed. The capture lock must
+    force captures to run one-at-a-time (max concurrency == 1).
+    """
+    from core.screen_capture import PyAutoGUIScreenCapturer
+
+    active = 0
+    max_active = 0
+    lock = __import__("threading").Lock()
+
+    def _tracked_grab(*args: Any, **kwargs: Any):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        # Simulate a slow capture while holding the "grab".
+        import time
+
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        # Return a real PIL image so screenshot() can convert it.
+        from PIL import Image as _PILImage
+
+        return _PILImage.new("RGB", (4, 4), (0, 0, 0))
+
+    import PIL.ImageGrab as _ImageGrab
+
+    monkeypatch.setattr(_ImageGrab, "grab", _tracked_grab)
+
+    capturer = PyAutoGUIScreenCapturer()
+    results = []
+
+    def _do_screenshot() -> Any:
+        results.append(capturer.screenshot((0, 0, 8, 8)))
+
+    threads = [
+        __import__("threading").Thread(target=_do_screenshot) for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert len(results) == 2
+    # The two concurrent captures must never have overlapped.
+    assert max_active == 1

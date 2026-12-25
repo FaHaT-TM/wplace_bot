@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -19,6 +20,14 @@ import numpy as np
 from .exceptions import CaptureError, RegionError
 
 logger = logging.getLogger(__name__)
+
+# Serializes ``ImageGrab.grab(all_screens=True)`` across threads. Two
+# simultaneous full-desktop captures (e.g. a superseded bot run's after-paint
+# site-counter sync and a new run's reanalysis ``get_screen``) can deadlock
+# the Windows display capture, hanging the reanalysis so its
+# ``analysis_complete`` is never delivered. A single lock forces captures to
+# run one-at-a-time instead of colliding.
+_CAPTURE_LOCK = threading.Lock()
 
 MIN_REGION_DIMENSION: int = 10
 XRANDR_TIMEOUT_SECONDS: float = 1.0
@@ -469,9 +478,13 @@ class PyAutoGUIScreenCapturer:
             from PIL import ImageGrab
 
             try:
-                shot = ImageGrab.grab(bbox=bbox, all_screens=True)
+                # Serialize full-desktop captures across threads (see
+                # _CAPTURE_LOCK) to avoid the concurrent-grab deadlock.
+                with _CAPTURE_LOCK:
+                    shot = ImageGrab.grab(bbox=bbox, all_screens=True)
             except TypeError:
-                shot = ImageGrab.grab(bbox=bbox)
+                with _CAPTURE_LOCK:
+                    shot = ImageGrab.grab(bbox=bbox)
 
             if getattr(shot, "mode", "RGB") != "RGB":
                 shot = shot.convert("RGB")
@@ -485,7 +498,8 @@ class PyAutoGUIScreenCapturer:
 
         import pyautogui
 
-        fallback_shot = pyautogui.screenshot(region=region)
+        with _CAPTURE_LOCK:
+            fallback_shot = pyautogui.screenshot(region=region)
         if hasattr(fallback_shot, "mode") and fallback_shot.mode != "RGB":
             fallback_shot = fallback_shot.convert("RGB")
         return np.asarray(fallback_shot)
