@@ -82,10 +82,15 @@ jobs:
           }
           Write-Host "::notice::Publish step started for tag $tag"
 
-          $notes = @"
-          ## Place Bot $tag — Portable Windows Release & Core Package
+          # Single-quoted here-string: backticks in the markdown notes stay
+          # literal (a double-quoted here-string treats the backtick as an
+          # escape character, and the `u sequence in `user_settings.json`
+          # triggers a PowerShell ParserError). The tag is substituted via
+          # __TAG__ below.
+          $notes = @'
+          ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
-          ### What's New in $tag
+          ### What's New in __TAG__
           - **Painting Speed Modes**: Three selectable painting speed modes on the **Bot Control** tab — **Turbo** (instant cursor moves, no click delay), **Balanced** (instant moves with your configured click delay), and **Precise** (smooth cursor movement with a longer click delay for maximum reliability). The selection is persisted to `user_settings.json`.
           - **Faster Pixel Placement & Neverlose-UI Restyle**: Pixel painting no longer pays PyAutoGUI's 100 ms global pause after every click, making placement significantly faster. The whole interface is restyled in a refined dark Neverlose-UI visual language (dark surfaces, blue accent, soft text) across all tabs.
           - **Manual Counter Region Selection**: Two optional drag-to-select counter regions in the **Setup** tab — **Counter Region (Before Painting)** and **Counter Region (After Painting)** — persisted to `user_settings.json` and saved on exit, overriding the built-in preset counter regions per lifecycle mode.
@@ -107,7 +112,8 @@ jobs:
           - Non-clicking **Dry-Run (Preview)** mode with per-color pixel counts, `ETA`, and visual diff overlay
           - **Persistent Painting Progress & Safe Resume** (`Resume Session` / `Reset Progress`) via atomic `session_progress.json` checkpoints
           - Instant **Emergency Stop** (`Stop` button, `ESC`, mouse movement, and screen-corner fail-safe)
-          "@
+          '@
+          $notes = $notes.Replace('__TAG__', $tag)
 
           $release = $null
           try {
