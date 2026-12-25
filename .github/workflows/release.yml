@@ -15,7 +15,7 @@ on:
       release_tag:
         description: "Release tag to create or update (e.g. v1.0.4)"
         required: false
-        default: "v1.0.11"
+        default: "v1.0.12"
 
 permissions:
   contents: write
@@ -91,6 +91,7 @@ jobs:
           ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
           ### What's New in __TAG__
+          - **UI Message-Loop Resilience (Analysis-Hang Fix)**: The Tkinter main-thread message dispatcher (`process_queue`) only caught `queue.Empty`, so a single exception raised inside any message handler (log, analysis_complete, bot_complete, site_limit_synced, ...) killed the entire drain loop — the `root.after(...)` re-arm never executed and the queue stopped draining permanently. The UI froze: worker-thread logs still reached the file, but main-thread completion logs (e.g. `Analysis completed successfully`) and Start-button enablement never ran, matching the post-mouse-cancel analysis hang. Each handler dispatch is now wrapped in `try/except` with the traceback logged, so one bad message can never freeze the UI again.
           - **Hung-Worker Recovery & Stuck-Run Supersede**: Background analysis and painting workers could get stuck in blocking calls (screenshot, click, OCR), leaving `is_running` true, disabling all start/analyze buttons, and silently ignoring re-presses. Both workers now carry a generation token so a new start supersedes a stuck previous run, plus watchdog timers that force-stop analysis after 120s and a stalled bot after 90s of no progress — emitting an error and re-enabling the controls so Dry-Run, Painting, and Analysis always recover instead of freezing forever.
           - **Pixel Limit Entry Width**: Widened the Bot Settings pixel-limit input from `width=8` to `width=10` so 4-digit limits (e.g. `5000`) are fully visible instead of showing only a single digit.
           - **CustomTkinter Progress-Bar Startup Fix**: `CTkProgressBar` does not accept a `maximum` keyword argument (the underlying widget rejects it), which crashed the app at launch. The `maximum` argument is removed, and progress updates now write a 0..1 fraction as `CTkProgressBar` expects, so the GUI starts cleanly and the progress bar tracks painting correctly on the Neverlose V4 CustomTkinter interface.
