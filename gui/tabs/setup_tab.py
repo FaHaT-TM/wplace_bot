@@ -96,7 +96,6 @@ Two counter regions are optional (they override the built-in presets):
         self.instructions_label = ctk.CTkLabel(
             instructions_frame,
             text=instructions_text,
-            justify="left",
             text_color=COLORS["text_muted"],
             anchor="w",
             wraplength=760,

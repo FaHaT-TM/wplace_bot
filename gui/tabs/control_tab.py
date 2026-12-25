@@ -307,8 +307,7 @@ class ControlTab:
             text="Auto-sync site pixel counter",
             variable=self.auto_sync_var,
             command=self._on_auto_sync_change,
-            on_color=COLORS["element"],
-            off_color=COLORS["control_btn"],
+            button_color=COLORS["element"],
             text_color=COLORS["text"],
         )
         auto_sync_switch.pack(side="left")
@@ -343,8 +342,7 @@ class ControlTab:
             text="Reanalyze before starting",
             variable=self.reanalyze_var,
             command=self._on_reanalyze_change,
-            on_color=COLORS["element"],
-            off_color=COLORS["control_btn"],
+            button_color=COLORS["element"],
             text_color=COLORS["text"],
         )
         reanalyze_switch.pack(side="left")
@@ -355,8 +353,7 @@ class ControlTab:
             text="Dry-run mode (no mouse clicks)",
             variable=self.dry_run_var,
             command=self._on_dry_run_mode_toggle,
-            on_color=COLORS["element"],
-            off_color=COLORS["control_btn"],
+            button_color=COLORS["element"],
             text_color=COLORS["text"],
         )
         dry_run_switch.pack(side="left", padx=(20, 0))

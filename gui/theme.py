@@ -66,7 +66,6 @@ SLIDER_STYLE: dict[str, object] = {
 OPTION_MENU_STYLE: dict[str, object] = {
     "fg_color": COLORS["control_fg"],
     "button_color": COLORS["control_btn"],
-    "border_color": COLORS["border_strong"],
     "corner_radius": 6,
 }
 
