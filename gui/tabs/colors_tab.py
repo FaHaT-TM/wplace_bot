@@ -71,11 +71,10 @@ class ColorsTab:
         )
         self.scrollbar = ctk.CTkScrollbar(
             self.frame,
-            orient="vertical",
+            orientation="vertical",
             command=self.canvas.yview,
             fg_color=COLORS["control"],
             button_color=COLORS["control_btn"],
-            track_color=COLORS["control"],
             corner_radius=6,
         )
         self.scrollable_frame = tk.Frame(self.canvas, bg=COLORS["surface"])
@@ -268,7 +267,7 @@ class ColorsTab:
             color_frame,
             variable=var,
             command=self._on_color_setting_change,
-            checkbox_color=COLORS["element"],
+            checkmark_color=COLORS["element"],
             hover_color=COLORS["control"],
             border_color=COLORS["border_strong"],
             text_color=COLORS["text"],
@@ -303,7 +302,7 @@ class ColorsTab:
                 text="Bought",
                 variable=bought_var,
                 command=lambda c=color: self._toggle_bought_status(c),
-                checkbox_color=COLORS["element"],
+                checkmark_color=COLORS["element"],
                 hover_color=COLORS["control"],
                 border_color=COLORS["border_strong"],
                 text_color=COLORS["text"],
@@ -692,7 +691,7 @@ class ProfileCreationDialog:
             copy_frame,
             text="Copy from existing profile",
             variable=copy_var,
-            checkbox_color=COLORS["element"],
+            checkmark_color=COLORS["element"],
             text_color=COLORS["text"],
         )
         copy_cb.pack(anchor="w")

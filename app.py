@@ -199,10 +199,10 @@ class PlaceBotGUI:
 
         self.notebook = ctk.CTkSegmentedButton(
             content_frame,
-            options=["Setup", "Color Control", "Preview & Debug", "Bot Control"],
+            values=["Setup", "Color Control", "Preview & Debug", "Bot Control"],
             command=self._on_tab_change,
             fg_color=self._NEVERLOSE_COLORS["shell"],
-            hover_color=self._NEVERLOSE_COLORS["control"],
+            unselected_hover_color=self._NEVERLOSE_COLORS["control"],
             selected_color=self._NEVERLOSE_COLORS["element"],
             selected_hover_color=self._NEVERLOSE_COLORS["element"],
             text_color=self._NEVERLOSE_COLORS["text_muted"],
