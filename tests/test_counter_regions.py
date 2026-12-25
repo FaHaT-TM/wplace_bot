@@ -79,6 +79,40 @@ def _make_data_manager(tmp_path: Path) -> DataManager:
     )
 
 
+class _FakeCTkWidget:
+    """Minimal stand-in for any CustomTkinter widget in headless tests."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def pack(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def grid(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def config(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def configure(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def bind(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def winfo_children(self) -> list[Any]:
+        return []
+
+    def destroy(self) -> None:
+        pass
+
+    def set(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def get(self) -> Any:
+        return ""
+
+
 def _install_fake_tkinter(monkeypatch: pytest.MonkeyPatch) -> None:
     """Register headless tkinter modules in sys.modules for GUI unit testing."""
     fake_tk = types.ModuleType("tkinter")
@@ -88,6 +122,28 @@ def _install_fake_tkinter(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_tk.TclError = RuntimeError  # type: ignore[attr-defined]
     fake_tk.ttk = fake_ttk  # type: ignore[attr-defined]
     fake_tk.messagebox = fake_msgbox  # type: ignore[attr-defined]
+
+    fake_ctk = types.ModuleType("customtkinter")
+    for _ctk_name in (
+        "CTk",
+        "CTkFrame",
+        "CTkButton",
+        "CTkLabel",
+        "CTkSlider",
+        "CTkOptionMenu",
+        "CTkComboBox",
+        "CTkCheckBox",
+        "CTkSwitch",
+        "CTkScrollbar",
+        "CTkScrollableFrame",
+        "CTkTextbox",
+        "CTkProgressbar",
+        "CTkSegmentedButton",
+        "set_appearance_mode",
+        "set_default_color_theme",
+    ):
+        setattr(fake_ctk, _ctk_name, _FakeCTkWidget)
+    monkeypatch.setitem(sys.modules, "customtkinter", fake_ctk)
 
     monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
     monkeypatch.setitem(sys.modules, "tkinter.ttk", fake_ttk)
@@ -303,6 +359,8 @@ class _DummyStatus:
             self.text = kw["text"]
         if "foreground" in kw:
             self.fg = kw["foreground"]
+        if "text_color" in kw:
+            self.fg = kw["text_color"]
 
 
 def _make_setup_tab(tmp_path: Path) -> tuple[Any, DataManager, list[str]]:

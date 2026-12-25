@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 from typing import Any
+
+import customtkinter as ctk
 
 from core.config import (
     DEFAULT_PIXEL_LIMIT,
@@ -23,6 +25,15 @@ from core.paint_speed import (
     resolve_painting_mode,
 )
 from core.site_counter import read_site_pixel_counter
+from gui.theme import (
+    CARD_STYLE,
+    COLORS,
+    OPTION_MENU_STYLE,
+    PRIMARY_BUTTON_STYLE,
+    SECONDARY_BUTTON_STYLE,
+    SLIDER_STYLE,
+    TITLE_LABEL_STYLE,
+)
 
 DEBOUNCE_SAVE_MS: int = 500
 
@@ -75,7 +86,7 @@ class ControlTab:
         self._pending_start_after_analysis: bool = False
         self._pending_dry_run_after_analysis: bool = False
 
-        self.frame = ttk.Frame(parent)
+        self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
         self.status_label = None
         self.session_info_label = None
@@ -116,94 +127,121 @@ class ControlTab:
         self._add_separator()
         self._create_log_frame()
 
+    def _card(self, title: str) -> ctk.CTkFrame:
+        """Create a rounded section card with a bold accent title."""
+        card = ctk.CTkFrame(self.frame, **CARD_STYLE)  # type: ignore[arg-type]
+        card.pack(fill="x", padx=10, pady=5)
+        title_label = ctk.CTkLabel(
+            card, text=title, **TITLE_LABEL_STYLE  # type: ignore[arg-type]
+        )
+        title_label.configure(font=("Segoe UI", 10, "bold"))
+        title_label.pack(anchor="w", padx=12, pady=(10, 4))
+        return card
+
     def _create_status_frame(self) -> None:
         """Create status, session progress, and Start / Resume / Dry Run / Stop controls."""
-        status_frame = ttk.LabelFrame(self.frame, text="Status", padding=10)
-        status_frame.pack(fill="x", padx=10, pady=5)
+        status_frame = self._card("Status")
 
-        self.status_label = ttk.Label(
-            status_frame, text="Ready", font=("Arial", 12, "bold")
+        self.status_label = ctk.CTkLabel(
+            status_frame, text="Ready", text_color=COLORS["text"], font=("Segoe UI", 12, "bold")
         )
-        self.status_label.pack(pady=5)
+        self.status_label.pack(anchor="w", padx=12, pady=(0, 4))
 
         self.progress_var = tk.DoubleVar()
-        self.progress_bar = ttk.Progressbar(
-            status_frame, variable=self.progress_var, maximum=100
+        self.progress_bar = ctk.CTkProgressBar(
+            status_frame,
+            variable=self.progress_var,
+            maximum=100,
+            progress_color=COLORS["element"],
+            corner_radius=6,
         )
-        self.progress_bar.pack(fill="x", pady=5)
+        self.progress_bar.pack(fill="x", padx=12, pady=5)
 
-        button_frame = ttk.Frame(status_frame)
-        button_frame.pack(pady=8)
+        button_frame = ctk.CTkFrame(
+            status_frame, fg_color="transparent", corner_radius=0
+        )
+        button_frame.pack(fill="x", padx=12, pady=8)
 
-        self.start_btn = ttk.Button(
+        self.start_btn = ctk.CTkButton(
             button_frame,
             text="Start Painting",
             command=self._start_bot,
             state="disabled",
+            **PRIMARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.start_btn.pack(side="left", padx=4, pady=4)
 
-        self.resume_btn = ttk.Button(
+        self.resume_btn = ctk.CTkButton(
             button_frame,
             text="Resume Session",
             command=self._resume_bot,
             state="disabled",
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.resume_btn.pack(side="left", padx=4, pady=4)
 
-        self.dry_run_btn = ttk.Button(
+        self.dry_run_btn = ctk.CTkButton(
             button_frame,
             text="Dry Run (Preview)",
             command=self._start_dry_run,
             state="disabled",
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.dry_run_btn.pack(side="left", padx=4, pady=4)
 
-        self.stop_btn = ttk.Button(
+        self.stop_btn = ctk.CTkButton(
             button_frame,
             text="Stop",
             command=self._stop_bot,
             state="disabled",
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.stop_btn.pack(side="left", padx=4, pady=4)
 
-        session_frame = ttk.Frame(status_frame)
-        session_frame.pack(fill="x", pady=(2, 2))
-        self.session_info_label = ttk.Label(
+        session_frame = ctk.CTkFrame(
+            status_frame, fg_color="transparent", corner_radius=0
+        )
+        session_frame.pack(fill="x", padx=12, pady=(2, 2))
+        self.session_info_label = ctk.CTkLabel(
             session_frame,
             text="Session progress: No saved progress",
-            foreground="#9296A2",
+            text_color=COLORS["text_muted"],
+            anchor="w",
         )
         self.session_info_label.pack(side="left")
 
-        self.reset_progress_btn = ttk.Button(
+        self.reset_progress_btn = ctk.CTkButton(
             session_frame,
             text="Reset Progress",
             command=self._reset_progress,
             state="disabled",
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.reset_progress_btn.pack(side="right")
 
         scaled_font = self.main_window.get_scaled_font(9, "italic")
-        self.cancel_info = ttk.Label(
+        self.cancel_info = ctk.CTkLabel(
             status_frame,
             text="Press Stop, ESC, or move mouse to cancel bot",
-            foreground="#66A4FF",
+            text_color=COLORS["info"],
             font=scaled_font,
         )
-        self.cancel_info.pack(pady=(5, 0))
+        self.cancel_info.pack(anchor="w", padx=12, pady=(5, 10))
 
     def _create_bot_settings(self) -> None:
         """Create bot settings frame."""
-        bot_settings_frame = ttk.LabelFrame(self.frame, text="Bot Settings", padding=10)
-        bot_settings_frame.pack(fill="x", padx=10, pady=5)
+        bot_settings_frame = self._card("Bot Settings")
 
-        limit_frame = ttk.Frame(bot_settings_frame)
-        limit_frame.pack(fill="x", pady=5)
-
-        ttk.Label(limit_frame, text="Pixel Limit (stop after painting):").pack(
-            side="left"
+        limit_frame = ctk.CTkFrame(
+            bot_settings_frame, fg_color="transparent", corner_radius=0
         )
+        limit_frame.pack(fill="x", padx=12, pady=(0, 6))
+
+        ctk.CTkLabel(
+            limit_frame,
+            text="Pixel Limit (stop after painting):",
+            text_color=COLORS["text"],
+        ).pack(side="left")
 
         raw_saved_limit = self.data_manager.user_settings["preferences"].get(
             "pixel_limit", DEFAULT_PIXEL_LIMIT
@@ -217,33 +255,36 @@ class ControlTab:
         self._last_valid_pixel_limit = saved_pixel_limit
         self.pixel_limit_var = tk.IntVar(value=saved_pixel_limit)
 
-        vcmd = (self.parent.register(self._validate_digit_input), "%P")
-
-        self.pixel_limit_entry = ttk.Entry(
+        self.pixel_limit_entry = ctk.CTkEntry(
             limit_frame,
             textvariable=self.pixel_limit_var,
             width=8,
-            validate="key",
-            validatecommand=vcmd,
+            fg_color=COLORS["control_fg"],
+            border_color=COLORS["border_strong"],
+            corner_radius=6,
         )
         self.pixel_limit_entry.pack(side="right", padx=(5, 0))
         self.pixel_limit_entry.bind("<KeyRelease>", self._on_pixel_limit_entry_change)
         self.pixel_limit_entry.bind("<FocusOut>", self._on_pixel_limit_entry_change)
 
-        self._setup_validation_styles()
+        ctk.CTkLabel(
+            limit_frame, text="pixels", text_color=COLORS["text_muted"]
+        ).pack(side="right", padx=(5, 5))
 
-        ttk.Label(limit_frame, text="pixels").pack(side="right", padx=(5, 5))
+        slider_frame = ctk.CTkFrame(
+            bot_settings_frame, fg_color="transparent", corner_radius=0
+        )
+        slider_frame.pack(fill="x", padx=12, pady=2)
 
-        slider_frame = ttk.Frame(bot_settings_frame)
-        slider_frame.pack(fill="x", pady=2)
-
-        ttk.Label(slider_frame, text="Quick Select:").pack(side="left")
-        self.pixel_limit_scale = ttk.Scale(
+        ctk.CTkLabel(
+            slider_frame, text="Quick Select:", text_color=COLORS["text"]
+        ).pack(side="left")
+        self.pixel_limit_scale = ctk.CTkSlider(
             slider_frame,
             from_=MIN_PIXEL_LIMIT,
             to=self.max_pixel_limit,
-            orient="horizontal",
             command=self._update_pixel_limit_from_slider,
+            **SLIDER_STYLE,  # type: ignore[arg-type]
         )
         self._syncing_pixel_limit = True
         try:
@@ -252,59 +293,73 @@ class ControlTab:
             self._syncing_pixel_limit = False
         self.pixel_limit_scale.pack(side="right", fill="x", expand=True, padx=(10, 0))
 
-        sync_frame = ttk.Frame(bot_settings_frame)
-        sync_frame.pack(fill="x", pady=(6, 2))
+        sync_frame = ctk.CTkFrame(
+            bot_settings_frame, fg_color="transparent", corner_radius=0
+        )
+        sync_frame.pack(fill="x", padx=12, pady=(6, 2))
 
         saved_auto_sync = self.data_manager.user_settings["preferences"].get(
             "auto_sync_site_limit", True
         )
         self.auto_sync_var = tk.BooleanVar(value=bool(saved_auto_sync))
-        auto_sync_cb = ttk.Checkbutton(
+        auto_sync_switch = ctk.CTkSwitch(
             sync_frame,
             text="Auto-sync site pixel counter",
             variable=self.auto_sync_var,
             command=self._on_auto_sync_change,
+            on_color=COLORS["element"],
+            off_color=COLORS["control_btn"],
+            text_color=COLORS["text"],
         )
-        auto_sync_cb.pack(side="left")
+        auto_sync_switch.pack(side="left")
 
-        self.site_sync_label = ttk.Label(
+        self.site_sync_label = ctk.CTkLabel(
             sync_frame,
             text="Site Counter: Checking wplace.live...",
-            foreground="#9296A2",
+            text_color=COLORS["text_muted"],
         )
         self.site_sync_label.pack(side="left", padx=(10, 0))
 
-        self.sync_limit_btn = ttk.Button(
+        self.sync_limit_btn = ctk.CTkButton(
             sync_frame,
             text="Sync with Site",
             command=lambda: self.request_site_limit_sync(phase="manual"),
+            **PRIMARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.sync_limit_btn.pack(side="right")
 
-        options_frame = ttk.Frame(bot_settings_frame)
-        options_frame.pack(fill="x", pady=(10, 0))
+        options_frame = ctk.CTkFrame(
+            bot_settings_frame, fg_color="transparent", corner_radius=0
+        )
+        options_frame.pack(fill="x", padx=12, pady=(10, 0))
 
         saved_reanalyze = self.data_manager.user_settings["preferences"].get(
             "reanalyze_before_start", True
         )
         self.reanalyze_var = tk.BooleanVar(value=saved_reanalyze)
 
-        reanalyze_cb = ttk.Checkbutton(
+        reanalyze_switch = ctk.CTkSwitch(
             options_frame,
             text="Reanalyze before starting",
             variable=self.reanalyze_var,
             command=self._on_reanalyze_change,
+            on_color=COLORS["element"],
+            off_color=COLORS["control_btn"],
+            text_color=COLORS["text"],
         )
-        reanalyze_cb.pack(side="left")
+        reanalyze_switch.pack(side="left")
 
         self.dry_run_var = tk.BooleanVar(value=False)
-        dry_run_cb = ttk.Checkbutton(
+        dry_run_switch = ctk.CTkSwitch(
             options_frame,
             text="Dry-run mode (no mouse clicks)",
             variable=self.dry_run_var,
             command=self._on_dry_run_mode_toggle,
+            on_color=COLORS["element"],
+            off_color=COLORS["control_btn"],
+            text_color=COLORS["text"],
         )
-        dry_run_cb.pack(side="left", padx=(20, 0))
+        dry_run_switch.pack(side="left", padx=(20, 0))
 
         self._create_paint_mode_section(bot_settings_frame)
 
@@ -313,10 +368,14 @@ class ControlTab:
 
     def _create_paint_mode_section(self, parent: Any) -> None:
         """Create the painting speed mode selector section."""
-        speed_frame = ttk.Frame(parent)
+        speed_frame = ctk.CTkFrame(
+            parent, fg_color="transparent", corner_radius=0
+        )
         speed_frame.pack(fill="x", pady=(10, 0))
 
-        ttk.Label(speed_frame, text="Painting Speed:").pack(side="left")
+        ctk.CTkLabel(
+            speed_frame, text="Painting Speed:", text_color=COLORS["text"]
+        ).pack(side="left")
 
         saved_mode = str(
             self.data_manager.user_settings["preferences"].get(
@@ -325,22 +384,19 @@ class ControlTab:
         )
         resolved_mode = resolve_painting_mode(saved_mode)
         self.paint_mode_var = tk.StringVar(value=resolved_mode.name)
-        self.paint_mode_combo = ttk.Combobox(
+        self.paint_mode_combo = ctk.CTkOptionMenu(
             speed_frame,
-            textvariable=self.paint_mode_var,
             values=[mode.name for mode in list_painting_modes()],
-            state="readonly",
-            width=14,
+            command=lambda _value: self._on_paint_mode_change(),
+            **OPTION_MENU_STYLE,  # type: ignore[arg-type]
         )
+        self.paint_mode_combo.set(resolved_mode.name)
         self.paint_mode_combo.pack(side="left", padx=(8, 0))
-        self.paint_mode_combo.bind(
-            "<<ComboboxSelected>>", lambda _event: self._on_paint_mode_change()
-        )
 
-        self.paint_mode_desc_label = ttk.Label(
+        self.paint_mode_desc_label = ctk.CTkLabel(
             speed_frame,
             text=resolved_mode.description,
-            foreground="#9296A2",
+            text_color=COLORS["text_muted"],
         )
         self.paint_mode_desc_label.pack(side="left", padx=(10, 0))
 
@@ -358,20 +414,23 @@ class ControlTab:
         """Update mode description and persist the new selection."""
         mode = self._selected_paint_mode()
         if self.paint_mode_desc_label is not None:
-            self.paint_mode_desc_label.config(text=mode.description)
+            self.paint_mode_desc_label.configure(text=mode.description)
         self._debounced_save()
 
     def _create_log_frame(self) -> None:
         """Create log frame."""
-        log_frame = ttk.LabelFrame(self.frame, text="Log", padding=10)
+        log_frame = self._card("Log")
         log_frame.pack(fill="both", expand=True, padx=10, pady=5)
 
-        self.log_text = tk.Text(log_frame, state="disabled")
-        log_scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
-        self.log_text.config(yscrollcommand=log_scrollbar.set)
-
+        self.log_text = ctk.CTkTextbox(
+            log_frame,
+            state="disabled",
+            fg_color=COLORS["control_fg"],
+            text_color=COLORS["text"],
+            border_color=COLORS["border_strong"],
+            corner_radius=6,
+        )
         self.log_text.pack(side="left", fill="both", expand=True)
-        log_scrollbar.pack(side="right", fill="y")
 
     def get_pixel_limit_or_last_valid(self) -> int:
         """Return validated pixel limit, or last valid value if Entry is temporarily invalid."""
@@ -412,12 +471,12 @@ class ControlTab:
                         f"Saved session: {summary['painted']} pixels painted "
                         f"({summary['total_grid']} grid cells) — ready to resume"
                     ),
-                    foreground="#3ECF8E",
+                    text_color=COLORS["success"],
                 )
             else:
                 self.session_info_label.config(
                     text="Session progress: No saved progress",
-                    foreground="#9296A2",
+                    text_color=COLORS["text_muted"],
                 )
 
     def _update_pixel_limit_from_slider(self, value: str | float) -> None:
@@ -441,7 +500,7 @@ class ControlTab:
             self._syncing_pixel_limit = False
 
         if self.pixel_limit_entry is not None:
-            self.pixel_limit_entry.config(style="TEntry")
+            self._set_entry_valid()
 
         self._debounced_save()
 
@@ -450,6 +509,30 @@ class ControlTab:
         if value == "":
             return True
         return value.isdigit()
+
+    def _set_entry_valid(self) -> None:
+        """Reset the entry to the valid styling."""
+        if self.pixel_limit_entry is not None:
+            try:
+                self.pixel_limit_entry.config(style="TEntry")
+            except (tk.TclError, AttributeError):
+                pass
+            self.pixel_limit_entry.config(
+                border_color=COLORS["border_strong"],
+                text_color=COLORS["text"],
+            )
+
+    def _set_entry_warning(self) -> None:
+        """Highlight the entry with a warning styling."""
+        if self.pixel_limit_entry is not None:
+            try:
+                self.pixel_limit_entry.config(style="Warning.TEntry")
+            except (tk.TclError, AttributeError):
+                pass
+            self.pixel_limit_entry.config(
+                border_color=COLORS["warning"],
+                text_color=COLORS["warning"],
+            )
 
     def _debounced_save(self) -> None:
         """Save settings with debouncing to prevent UI freezing."""
@@ -468,7 +551,7 @@ class ControlTab:
         try:
             raw_value = self.pixel_limit_var.get()
         except tk.TclError:
-            self.pixel_limit_entry.config(style="Warning.TEntry")
+            self._set_entry_warning()
             return
 
         try:
@@ -478,12 +561,12 @@ class ControlTab:
                 max_limit=self.max_pixel_limit,
             )
         except ConfigError:
-            self.pixel_limit_entry.config(style="Warning.TEntry")
+            self._set_entry_warning()
             return
 
         self._last_valid_pixel_limit = valid_value
         self._manual_limit_override = True
-        self.pixel_limit_entry.config(style="TEntry")
+        self._set_entry_valid()
         self._syncing_pixel_limit = True
         try:
             self.pixel_limit_scale.set(valid_value)
@@ -506,7 +589,7 @@ class ControlTab:
         self._sync_in_progress = True
         if self.site_sync_label is not None and phase == "manual":
             self.site_sync_label.config(
-                text="Site Counter: Reading screen...", foreground="#9296A2"
+                text="Site Counter: Reading screen...", text_color=COLORS["text_muted"]
             )
 
         def _worker() -> None:
@@ -535,7 +618,7 @@ class ControlTab:
             if self.site_sync_label is not None:
                 self.site_sync_label.config(
                     text="Site Counter: Not detected on screen (using manual limit)",
-                    foreground="#9296A2",
+                    text_color=COLORS["text_muted"],
                 )
             if phase == "manual":
                 self.log_message(
@@ -562,7 +645,7 @@ class ControlTab:
             if self.pixel_limit_var is not None:
                 self.pixel_limit_var.set(synced_limit)
             if self.pixel_limit_entry is not None:
-                self.pixel_limit_entry.config(style="TEntry")
+                self._set_entry_valid()
         finally:
             self._syncing_pixel_limit = False
 
@@ -576,7 +659,7 @@ class ControlTab:
                         f"Site Counter: {reading.available} / {reading.maximum} "
                         f"available ({reading.source_label})"
                     ),
-                    foreground="#3ECF8E",
+                    text_color=COLORS["success"],
                 )
             else:
                 self.site_sync_label.config(
@@ -584,7 +667,7 @@ class ControlTab:
                         f"Site Counter: 0 / {reading.maximum} "
                         f"(recharging — {reading.source_label})"
                     ),
-                    foreground="#F0A84F",
+                    text_color=COLORS["warning"],
                 )
 
         self._debounced_save()
@@ -966,24 +1049,6 @@ class ControlTab:
         self.status_label.config(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
 
-    def _setup_validation_styles(self) -> None:
-        """Setup validation styles for input fields (Neverlose-UI dark tokens)."""
-        style = ttk.Style()
-        style.configure(
-            "Warning.TEntry",
-            fieldbackground="#2A2410",
-            background="#2A2410",
-            foreground="#E8C87A",
-            bordercolor="#F0A84F",
-        )
-        style.configure(
-            "Error.TEntry",
-            fieldbackground="#2A1418",
-            background="#2A1418",
-            foreground="#F0B0B0",
-            bordercolor="#F26D6D",
-        )
-
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""
         self.start_btn.config(state="normal")
@@ -1008,4 +1073,9 @@ class ControlTab:
 
     def _add_separator(self) -> None:
         """Add visual separator."""
-        ttk.Separator(self.frame, orient="horizontal").pack(fill="x", padx=20, pady=8)
+        ctk.CTkFrame(
+            self.frame,
+            height=1,
+            fg_color=COLORS["border"],
+            corner_radius=0,
+        ).pack(fill="x", padx=20, pady=8)

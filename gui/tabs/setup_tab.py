@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Sequence
-from tkinter import ttk
 from typing import Any
+
+import customtkinter as ctk
 
 from core.config import MIN_COUNTER_REGION_DIMENSION
 from core.exceptions import RegionError
@@ -18,6 +19,14 @@ from core.screen_capture import (
     validate_region,
 )
 from gui.region_selector import RegionSelector
+from gui.theme import (
+    CARD_STYLE,
+    COLORS,
+    PRIMARY_BUTTON_STYLE,
+    SECONDARY_BUTTON_STYLE,
+    SLIDER_STYLE,
+    TITLE_LABEL_STYLE,
+)
 
 
 class SetupTab:
@@ -30,7 +39,7 @@ class SetupTab:
         self.analysis_worker = main_window.analysis_worker
         self.message_queue = main_window.message_queue
 
-        self.frame = ttk.Frame(parent)
+        self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
         self.monitor_status: Any = None
         self.canvas_status: Any = None
@@ -58,10 +67,20 @@ class SetupTab:
         self._add_separator()
         self._create_settings_frame()
 
+    def _card(self, parent: Any, title: str) -> ctk.CTkFrame:
+        """Create a rounded section card with a bold accent title."""
+        card = ctk.CTkFrame(parent, **CARD_STYLE)  # type: ignore[arg-type]
+        card.pack(fill="x", padx=10, pady=5)
+        title_label = ctk.CTkLabel(
+            card, text=title, **TITLE_LABEL_STYLE  # type: ignore[arg-type]
+        )
+        title_label.config(font=("Segoe UI", 10, "bold"))
+        title_label.pack(anchor="w", padx=12, pady=(10, 4))
+        return card
+
     def _create_instructions(self) -> None:
-        """Create instructions frame."""
-        instructions_frame = ttk.LabelFrame(self.frame, text="Instructions", padding=10)
-        instructions_frame.pack(fill="x", padx=10, pady=5)
+        """Create instructions card."""
+        instructions_frame = self._card(self.frame, "Instructions")
 
         instructions_text = """How to select regions (multi-monitor supported):
 1. Click 'Select Canvas', 'Select Palette', or a 'Select Counter' button
@@ -74,26 +93,37 @@ Two counter regions are optional (they override the built-in presets):
 - Counter (Before Painting): the first on-screen pixel counter
 - Counter (After Painting): the second on-screen pixel counter"""
 
-        self.instructions_label = ttk.Label(
-            instructions_frame, text=instructions_text, justify="left"
+        self.instructions_label = ctk.CTkLabel(
+            instructions_frame,
+            text=instructions_text,
+            justify="left",
+            text_color=COLORS["text_muted"],
+            anchor="w",
+            wraplength=760,
         )
-        self.instructions_label.pack(anchor="w")
+        self.instructions_label.pack(anchor="w", padx=12, pady=(0, 10))
 
     def _create_region_selection(self) -> None:
-        """Create region selection frame with display topology indicator."""
-        region_frame = ttk.LabelFrame(self.frame, text="Region Selection", padding=10)
-        region_frame.pack(fill="x", padx=10, pady=5)
+        """Create region selection card with display topology indicator."""
+        region_frame = self._card(self.frame, "Region Selection")
 
         # Connected displays indicator
-        displays_frame = ttk.Frame(region_frame)
-        displays_frame.pack(fill="x", pady=(0, 5))
-        ttk.Label(displays_frame, text="Connected Displays:").pack(side="left")
-        self.monitor_status = ttk.Label(
-            displays_frame, text="Detecting...", foreground="#9296A2"
+        displays_frame = ctk.CTkFrame(
+            region_frame, fg_color="transparent", corner_radius=0
+        )
+        displays_frame.pack(fill="x", padx=12, pady=(0, 5))
+        ctk.CTkLabel(
+            displays_frame, text="Connected Displays:", text_color=COLORS["text"]
+        ).pack(side="left")
+        self.monitor_status = ctk.CTkLabel(
+            displays_frame, text="Detecting...", text_color=COLORS["text_muted"]
         )
         self.monitor_status.pack(side="left", padx=(10, 0))
-        refresh_btn = ttk.Button(
-            displays_frame, text="Refresh Displays", command=self._refresh_displays
+        refresh_btn = ctk.CTkButton(
+            displays_frame,
+            text="Refresh Displays",
+            command=self._refresh_displays,
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         refresh_btn.pack(side="right")
         self._create_tooltip(
@@ -102,15 +132,22 @@ Two counter regions are optional (they override the built-in presets):
         )
 
         # Canvas region
-        canvas_frame = ttk.Frame(region_frame)
-        canvas_frame.pack(fill="x", pady=5)
-        ttk.Label(canvas_frame, text="Canvas Region:").pack(side="left")
-        self.canvas_status = ttk.Label(
-            canvas_frame, text="Not selected", foreground="#F26D6D"
+        canvas_frame = ctk.CTkFrame(
+            region_frame, fg_color="transparent", corner_radius=0
+        )
+        canvas_frame.pack(fill="x", padx=12, pady=5)
+        ctk.CTkLabel(
+            canvas_frame, text="Canvas Region:", text_color=COLORS["text"]
+        ).pack(side="left")
+        self.canvas_status = ctk.CTkLabel(
+            canvas_frame, text="Not selected", text_color=COLORS["error"]
         )
         self.canvas_status.pack(side="left", padx=(10, 0))
-        canvas_btn = ttk.Button(
-            canvas_frame, text="Select Canvas", command=self._select_canvas_region
+        canvas_btn = ctk.CTkButton(
+            canvas_frame,
+            text="Select Canvas",
+            command=self._select_canvas_region,
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         canvas_btn.pack(side="right")
         self._create_tooltip(
@@ -118,15 +155,22 @@ Two counter regions are optional (they override the built-in presets):
         )
 
         # Palette region
-        palette_frame = ttk.Frame(region_frame)
-        palette_frame.pack(fill="x", pady=5)
-        ttk.Label(palette_frame, text="Palette Region:").pack(side="left")
-        self.palette_status = ttk.Label(
-            palette_frame, text="Not selected", foreground="#F26D6D"
+        palette_frame = ctk.CTkFrame(
+            region_frame, fg_color="transparent", corner_radius=0
+        )
+        palette_frame.pack(fill="x", padx=12, pady=5)
+        ctk.CTkLabel(
+            palette_frame, text="Palette Region:", text_color=COLORS["text"]
+        ).pack(side="left")
+        self.palette_status = ctk.CTkLabel(
+            palette_frame, text="Not selected", text_color=COLORS["error"]
         )
         self.palette_status.pack(side="left", padx=(10, 0))
-        palette_btn = ttk.Button(
-            palette_frame, text="Select Palette", command=self._select_palette_region
+        palette_btn = ctk.CTkButton(
+            palette_frame,
+            text="Select Palette",
+            command=self._select_palette_region,
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         palette_btn.pack(side="right")
         self._create_tooltip(
@@ -135,19 +179,24 @@ Two counter regions are optional (they override the built-in presets):
         )
 
         # Counter region (before painting)
-        counter_idle_frame = ttk.Frame(region_frame)
-        counter_idle_frame.pack(fill="x", pady=5)
-        ttk.Label(counter_idle_frame, text="Counter Region (Before Painting):").pack(
-            side="left"
+        counter_idle_frame = ctk.CTkFrame(
+            region_frame, fg_color="transparent", corner_radius=0
         )
-        self.counter_idle_status = ttk.Label(
-            counter_idle_frame, text="Not selected", foreground="#F26D6D"
+        counter_idle_frame.pack(fill="x", padx=12, pady=5)
+        ctk.CTkLabel(
+            counter_idle_frame,
+            text="Counter Region (Before Painting):",
+            text_color=COLORS["text"],
+        ).pack(side="left")
+        self.counter_idle_status = ctk.CTkLabel(
+            counter_idle_frame, text="Not selected", text_color=COLORS["error"]
         )
         self.counter_idle_status.pack(side="left", padx=(10, 0))
-        counter_idle_btn = ttk.Button(
+        counter_idle_btn = ctk.CTkButton(
             counter_idle_frame,
             text="Select Counter (Before Painting)",
             command=self._select_counter_idle_region,
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         counter_idle_btn.pack(side="right")
         self._create_tooltip(
@@ -156,19 +205,24 @@ Two counter regions are optional (they override the built-in presets):
         )
 
         # Counter region (after painting)
-        counter_paint_frame = ttk.Frame(region_frame)
-        counter_paint_frame.pack(fill="x", pady=5)
-        ttk.Label(counter_paint_frame, text="Counter Region (After Painting):").pack(
-            side="left"
+        counter_paint_frame = ctk.CTkFrame(
+            region_frame, fg_color="transparent", corner_radius=0
         )
-        self.counter_paint_status = ttk.Label(
-            counter_paint_frame, text="Not selected", foreground="#F26D6D"
+        counter_paint_frame.pack(fill="x", padx=12, pady=5)
+        ctk.CTkLabel(
+            counter_paint_frame,
+            text="Counter Region (After Painting):",
+            text_color=COLORS["text"],
+        ).pack(side="left")
+        self.counter_paint_status = ctk.CTkLabel(
+            counter_paint_frame, text="Not selected", text_color=COLORS["error"]
         )
         self.counter_paint_status.pack(side="left", padx=(10, 0))
-        counter_paint_btn = ttk.Button(
+        counter_paint_btn = ctk.CTkButton(
             counter_paint_frame,
             text="Select Counter (After Painting)",
             command=self._select_counter_paint_region,
+            **SECONDARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         counter_paint_btn.pack(side="right")
         self._create_tooltip(
@@ -177,69 +231,82 @@ Two counter regions are optional (they override the built-in presets):
         )
 
     def _create_analysis_frame(self) -> None:
-        """Create analysis frame."""
-        analysis_frame = ttk.LabelFrame(self.frame, text="Analysis", padding=10)
-        analysis_frame.pack(fill="x", padx=10, pady=5)
+        """Create analysis card."""
+        analysis_frame = self._card(self.frame, "Analysis")
 
-        self.analyze_btn = ttk.Button(
+        self.analyze_btn = ctk.CTkButton(
             analysis_frame,
             text="Analyze Canvas & Palette",
             command=self._analyze_regions,
             state="disabled",
+            **PRIMARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
-        self.analyze_btn.pack(pady=5)
+        self.analyze_btn.pack(padx=12, pady=(0, 5))
         self._create_tooltip(
             self.analyze_btn, "Analyze selected regions to detect pixels and colors"
         )
-        self.analysis_status = ttk.Label(analysis_frame, text="Select regions first")
-        self.analysis_status.pack(pady=5)
+        self.analysis_status = ctk.CTkLabel(
+            analysis_frame, text="Select regions first", text_color=COLORS["text_muted"]
+        )
+        self.analysis_status.pack(padx=12, pady=(0, 10))
 
     def _create_settings_frame(self) -> None:
-        """Create settings frame."""
-        settings_frame = ttk.LabelFrame(self.frame, text="Settings", padding=10)
-        settings_frame.pack(fill="x", padx=10, pady=5)
+        """Create settings card with sliders."""
+        settings_frame = self._card(self.frame, "Settings")
 
         saved_tolerance = self.data_manager.user_settings["preferences"][
             "color_tolerance"
         ]
         saved_delay = self.data_manager.user_settings["preferences"]["click_delay"]
 
-        tolerance_frame = ttk.Frame(settings_frame)
-        tolerance_frame.pack(fill="x", pady=2)
-        ttk.Label(tolerance_frame, text="Color Tolerance:").pack(side="left")
+        tolerance_frame = ctk.CTkFrame(
+            settings_frame, fg_color="transparent", corner_radius=0
+        )
+        tolerance_frame.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(
+            tolerance_frame, text="Color Tolerance:", text_color=COLORS["text"]
+        ).pack(side="left")
         self.tolerance_var = tk.IntVar(value=saved_tolerance)
-        tolerance_scale = ttk.Scale(
+        tolerance_scale = ctk.CTkSlider(
             tolerance_frame,
             from_=1,
             to=20,
             variable=self.tolerance_var,
-            orient="horizontal",
             command=self._update_tolerance_label,
+            **SLIDER_STYLE,  # type: ignore[arg-type]
         )
         tolerance_scale.pack(side="right", fill="x", expand=True, padx=(10, 0))
         self._create_tooltip(
             tolerance_scale, "How closely colors must match (1=exact, 20=loose)"
         )
-        self.tolerance_label = ttk.Label(tolerance_frame, text=str(saved_tolerance))
+        self.tolerance_label = ctk.CTkLabel(
+            tolerance_frame, text=str(saved_tolerance), text_color=COLORS["text"]
+        )
         self.tolerance_label.pack(side="right", padx=(5, 10))
 
-        delay_frame = ttk.Frame(settings_frame)
-        delay_frame.pack(fill="x", pady=2)
-        ttk.Label(delay_frame, text="Click Delay (ms):").pack(side="left")
+        delay_frame = ctk.CTkFrame(
+            settings_frame, fg_color="transparent", corner_radius=0
+        )
+        delay_frame.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(
+            delay_frame, text="Click Delay (ms):", text_color=COLORS["text"]
+        ).pack(side="left")
         self.delay_var = tk.IntVar(value=saved_delay)
-        delay_scale = ttk.Scale(
+        delay_scale = ctk.CTkSlider(
             delay_frame,
             from_=10,
             to=100,
             variable=self.delay_var,
-            orient="horizontal",
             command=self._update_delay_label,
+            **SLIDER_STYLE,  # type: ignore[arg-type]
         )
         delay_scale.pack(side="right", fill="x", expand=True, padx=(10, 0))
         self._create_tooltip(
             delay_scale, "Delay between mouse clicks in milliseconds (lower=faster)"
         )
-        self.delay_label = ttk.Label(delay_frame, text=str(saved_delay))
+        self.delay_label = ctk.CTkLabel(
+            delay_frame, text=str(saved_delay), text_color=COLORS["text"]
+        )
         self.delay_label.pack(side="right", padx=(5, 10))
 
     def refresh_fonts(self) -> None:
@@ -259,13 +326,13 @@ Two counter regions are optional (they override the built-in presets):
                 noun = "display" if count == 1 else "displays"
                 monitor_label.config(
                     text=f"{count} {noun} detected (Virtual desktop: {vw}x{vh})",
-                    foreground="#3ECF8E" if count > 1 else "blue",
+                    text_color=COLORS["success"] if count > 1 else COLORS["info"],
                 )
             else:
                 sw = self.main_window.root.winfo_screenwidth()
                 sh = self.main_window.root.winfo_screenheight()
                 monitor_label.config(
-                    text=f"Primary display ({sw}x{sh})", foreground="#66A4FF"
+                    text=f"Primary display ({sw}x{sh})", text_color=COLORS["info"]
                 )
         return monitors
 
@@ -309,13 +376,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.canvas_region = valid_canvas
                 self.canvas_status.config(
                     text=self._format_region_text("Loaded", valid_canvas, monitors),
-                    foreground="#66A4FF",
+                    text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.canvas_region = None
                 self.canvas_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="#F0A84F",
+                    text_color=COLORS["warning"],
                 )
 
         if self.data_manager.palette_region is not None:
@@ -329,13 +396,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.palette_region = valid_palette
                 self.palette_status.config(
                     text=self._format_region_text("Loaded", valid_palette, monitors),
-                    foreground="#66A4FF",
+                    text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.palette_region = None
                 self.palette_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="#F0A84F",
+                    text_color=COLORS["warning"],
                 )
 
         if self.data_manager.counter_idle_region is not None:
@@ -350,13 +417,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.counter_idle_region = valid_idle
                 self.counter_idle_status.config(
                     text=self._format_region_text("Loaded", valid_idle, monitors),
-                    foreground="#66A4FF",
+                    text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.counter_idle_region = None
                 self.counter_idle_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="#F0A84F",
+                    text_color=COLORS["warning"],
                 )
 
         if self.data_manager.counter_paint_region is not None:
@@ -371,13 +438,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.counter_paint_region = valid_paint
                 self.counter_paint_status.config(
                     text=self._format_region_text("Loaded", valid_paint, monitors),
-                    foreground="#66A4FF",
+                    text_color=COLORS["info"],
                 )
             except RegionError:
                 self.data_manager.counter_paint_region = None
                 self.counter_paint_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="#F0A84F",
+                    text_color=COLORS["warning"],
                 )
 
         self._check_ready_for_analysis()
@@ -404,7 +471,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_canvas_region(region)
             self.canvas_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="#3ECF8E",
+                text_color=COLORS["success"],
             )
             if len(find_monitors_for_region(region, monitors)) > 1:
                 self.main_window.log_message(
@@ -427,7 +494,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_palette_region(region)
             self.palette_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="#3ECF8E",
+                text_color=COLORS["success"],
             )
             if len(find_monitors_for_region(region, monitors)) > 1:
                 self.main_window.log_message(
@@ -462,7 +529,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_counter_idle_region(region)
             self.counter_idle_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="#3ECF8E",
+                text_color=COLORS["success"],
             )
             self.main_window.log_message(
                 "Counter (before painting) region selected - saved to settings."
@@ -480,7 +547,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_counter_paint_region(region)
             self.counter_paint_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="#3ECF8E",
+                text_color=COLORS["success"],
             )
             self.main_window.log_message(
                 "Counter (after painting) region selected - saved to settings."
@@ -502,12 +569,12 @@ Two counter regions are optional (they override the built-in presets):
         self.main_window.log_message("Starting analysis...")
         self.analysis_worker.start_analysis(self.message_queue)
 
-    def _update_tolerance_label(self, value: str) -> None:
+    def _update_tolerance_label(self, value: str | float) -> None:
         """Update tolerance value display and save."""
         self.tolerance_label.config(text=f"{int(float(value))}")
         self._debounced_save()
 
-    def _update_delay_label(self, value: str) -> None:
+    def _update_delay_label(self, value: str | float) -> None:
         """Update delay value display and save."""
         self.delay_label.config(text=f"{int(float(value))}")
         self._debounced_save()
@@ -537,7 +604,7 @@ Two counter regions are optional (they override the built-in presets):
             tooltip = tk.Toplevel()
             tooltip.wm_overrideredirect(True)
             tooltip.wm_geometry(f"+{event.x_root + 15}+{event.y_root + 10}")
-            tooltip.configure(bg="#11131B")
+            tooltip.config(bg="#11131B")
 
             shadow_frame = tk.Frame(tooltip, bg="#0B0D14", bd=0)
             shadow_frame.pack(fill="both", expand=True, padx=(2, 0), pady=(2, 0))
@@ -567,7 +634,13 @@ Two counter regions are optional (they override the built-in presets):
 
     def _add_separator(self) -> None:
         """Add visual separator."""
-        ttk.Separator(self.frame, orient="horizontal").pack(fill="x", padx=20, pady=8)
+        separator = ctk.CTkFrame(
+            self.frame,
+            height=1,
+            fg_color=COLORS["border"],
+            corner_radius=0,
+        )
+        separator.pack(fill="x", padx=20, pady=8)
 
     def on_analysis_error(self, message: dict[str, Any]) -> None:
         """Handle analysis error from main window."""

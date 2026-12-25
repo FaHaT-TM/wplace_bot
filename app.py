@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import queue
@@ -9,8 +10,10 @@ import subprocess
 import sys
 import tkinter as tk
 from datetime import datetime
-from tkinter import messagebox, ttk
-from typing import Any
+from tkinter import messagebox
+from typing import Any, ClassVar
+
+import customtkinter as ctk
 
 from core import (
     DEFAULT_DEBUG_DIR,
@@ -70,7 +73,7 @@ class PlaceBotGUI:
         self.is_running: bool = False
 
         # Tab references
-        self.notebook: ttk.Notebook | None = None
+        self.notebook: ctk.CTkSegmentedButton | None = None
         self.setup_tab: SetupTab | None = None
         self.colors_tab: ColorsTab | None = None
         self.control_tab: ControlTab | None = None
@@ -83,6 +86,7 @@ class PlaceBotGUI:
         self._setup_keyboard_shortcuts()
         self.process_queue()
         self.root.after(250, self._trigger_startup_site_sync)
+        self._apply_dark_titlebar()
 
     def _trigger_startup_site_sync(self) -> None:
         """Asynchronously check and sync Pixel Limit from wplace.live on startup.
@@ -102,272 +106,36 @@ class PlaceBotGUI:
         y = (self.root.winfo_screenheight() // 2) - (height // 2)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
+    # Neverlose V4 dark palette tokens (CustomTkinter widget defaults).
+    _NEVERLOSE_COLORS: ClassVar[dict[str, str]] = {
+        "bg": "#080C14",
+        "shell": "#0D131F",
+        "surface": "#0D131F",
+        "surface_alt": "#121927",
+        "card": "#0D131F",
+        "control": "#1A2436",
+        "control_btn": "#1E293B",
+        "control_fg": "#131B2B",
+        "border": "#1B263B",
+        "border_strong": "#26334D",
+        "element": "#0095FF",
+        "element_hover": "#1C273D",
+        "text": "#F0F4F8",
+        "text_muted": "#94A3B8",
+        "text_faint": "#64748B",
+        "success": "#3ECF8E",
+        "error": "#F26D6D",
+        "warning": "#F0A84F",
+        "info": "#66A4FF",
+    }
+
     def _setup_styling(self) -> None:
-        """Setup modern dark UI styling in the Neverlose-UI visual language.
+        """Apply the Neverlose V4 dark theme via CustomTkinter defaults."""
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
 
-        Palette tokens (from Fdiue/neverlose-last design contract and
-        Mana42138/Neverlose-UI):
-            canvas #090B12, shell #0D0F16, sidebar #12151E, toolbar #0B0D14,
-            card #11131B, control #181B25, selected #272B36, border #20232E,
-            text #D9DBE2, text-muted #9296A2, accent #4E83FF,
-            accent-bright #66A4FF, style-chip #73D6D2.
-        """
-        style = ttk.Style()
-
-        # The native "vista" theme ignores custom background colors for buttons,
-        # notebook tabs, checkbuttons, scales, and frames on Windows, leaving
-        # light system widget surfaces on a dark window. Use the "clam" theme,
-        # which honors explicit background/foreground configuration everywhere.
-        for theme_name in ("clam", "default"):
-            try:
-                style.theme_use(theme_name)
-                break
-            except tk.TclError:
-                continue
-
-        base_title_size = int(12 * self.font_scale)
-        base_body_size = int(9 * self.font_scale)
-
-        title_font = ("Segoe UI", base_title_size, "bold")
-        body_font = ("Segoe UI", base_body_size)
-
-        # Neverlose-UI dark token palette
-        colors = {
-            "bg": "#090B12",
-            "surface": "#0D0F16",
-            "surface_alt": "#12151E",
-            "card": "#11131B",
-            "control": "#181B25",
-            "selected": "#272B36",
-            "border": "#20232E",
-            "element": "#4E83FF",
-            "element_hover": "#66A4FF",
-            "element_pressed": "#3A66CC",
-            "glow": "#73D6D2",
-            "text": "#D9DBE2",
-            "text_muted": "#9296A2",
-            "text_faint": "#5E6370",
-            "success": "#3ECF8E",
-            "error": "#F26D6D",
-            "warning": "#F0A84F",
-            "info": "#66A4FF",
-        }
-
-        style.configure("Title.TLabel", font=title_font, foreground=colors["text"])
-        style.configure(
-            "Success.TLabel",
-            foreground=colors["success"],
-            font=(body_font[0], body_font[1], "bold"),
-        )
-        style.configure(
-            "Error.TLabel",
-            foreground=colors["error"],
-            font=(body_font[0], body_font[1], "bold"),
-        )
-        style.configure(
-            "Warning.TLabel",
-            foreground=colors["warning"],
-            font=(body_font[0], body_font[1], "bold"),
-        )
-        style.configure("Info.TLabel", foreground=colors["info"], font=body_font)
-
-        style.configure(
-            "TButton",
-            font=body_font,
-            padding=(12, 6),
-            background=colors["element"],
-            foreground=colors["text"],
-            disabledforeground=colors["text_muted"],
-            bordercolor=colors["border"],
-            focuscolor=colors["element"],
-        )
-        style.map(
-            "TButton",
-            background=[
-                ("active", colors["element_hover"]),
-                ("pressed", colors["element_pressed"]),
-                ("disabled", "#2A2F3A"),
-            ],
-            foreground=[
-                ("active", colors["text"]),
-                ("pressed", colors["text"]),
-                ("disabled", colors["text_muted"]),
-            ],
-            bordercolor=[("active", colors["element"]), ("pressed", colors["border"])],
-            relief=[("pressed", "sunken")],
-        )
-
-        style.configure(
-            "TNotebook",
-            background=colors["bg"],
-            bordercolor=colors["border"],
-            lightcolor=colors["border"],
-            darkcolor=colors["border"],
-        )
-        style.configure(
-            "TNotebook.Tab",
-            font=body_font,
-            padding=(14, 8),
-            background=colors["surface"],
-            foreground=colors["text_muted"],
-            bordercolor=colors["border"],
-            lightcolor=colors["border"],
-            darkcolor=colors["border"],
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[
-                ("selected", colors["element"]),
-                ("active", colors["surface_alt"]),
-                ("disabled", colors["control"]),
-            ],
-            foreground=[
-                ("selected", colors["text"]),
-                ("active", colors["text"]),
-                ("disabled", colors["text_faint"]),
-            ],
-        )
-
-        style.configure(
-            "TLabelframe",
-            font=body_font,
-            background=colors["surface"],
-            bordercolor=colors["border"],
-            lightcolor=colors["border"],
-            darkcolor=colors["border"],
-            focuscolor=colors["surface"],
-        )
-        style.configure(
-            "TLabelframe.Label",
-            font=(body_font[0], body_font[1], "bold"),
-            foreground=colors["glow"],
-            background=colors["surface"],
-        )
-
-        style.configure(
-            "TLabel",
-            font=body_font,
-            foreground=colors["text"],
-            background=colors["surface"],
-        )
-        style.configure(
-            "TCheckbutton",
-            font=body_font,
-            foreground=colors["text"],
-            background=colors["surface"],
-            disabledforeground=colors["text_faint"],
-        )
-        style.configure(
-            "TRadiobutton",
-            font=body_font,
-            foreground=colors["text"],
-            background=colors["surface"],
-            disabledforeground=colors["text_faint"],
-        )
-
-        style.configure("TFrame", background=colors["surface"])
-
-        # Scale (slider): dark trough on the frame background, accent slider.
-        style.configure(
-            "TScale",
-            background=colors["element"],
-            bordercolor=colors["border"],
-            troughcolor=colors["control"],
-        )
-        style.configure(
-            "Horizontal.TScale",
-            background=colors["element"],
-            bordercolor=colors["border"],
-            troughcolor=colors["control"],
-        )
-        style.configure(
-            "Vertical.TScale",
-            background=colors["element"],
-            bordercolor=colors["border"],
-            troughcolor=colors["control"],
-        )
-
-        style.configure(
-            "TScrollbar",
-            background=colors["control"],
-            bordercolor=colors["border"],
-            arrowcolor=colors["text_muted"],
-            lightcolor=colors["border"],
-            darkcolor=colors["border"],
-        )
-        style.map(
-            "TScrollbar",
-            background=[("active", colors["element"])],
-            arrowcolor=[("active", colors["text"])],
-        )
-
-        style.configure(
-            "TSeparator",
-            background=colors["border"],
-            bordercolor=colors["border"],
-            lightcolor=colors["border"],
-            darkcolor=colors["border"],
-        )
-
-        style.configure(
-            "TCombobox",
-            font=body_font,
-            fieldbackground=colors["control"],
-            background=colors["control"],
-            foreground=colors["text"],
-            arrowcolor=colors["glow"],
-            bordercolor=colors["border"],
-        )
-        style.configure(
-            "TEntry",
-            font=body_font,
-            fieldbackground=colors["control"],
-            foreground=colors["text"],
-            bordercolor=colors["border"],
-        )
-        style.configure(
-            "TSpinbox",
-            font=body_font,
-            fieldbackground=colors["control"],
-            foreground=colors["text"],
-            background=colors["control"],
-            arrowcolor=colors["glow"],
-        )
-        style.configure(
-            "TProgressbar",
-            background=colors["element"],
-            troughcolor=colors["control"],
-            bordercolor=colors["border"],
-        )
-
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", colors["control"]), ("focus", colors["control"])],
-            foreground=[("readonly", colors["text"]), ("focus", colors["text"])],
-            selectbackground=[("readonly", colors["element"])],
-            selectforeground=[("readonly", colors["text"])],
-        )
-        style.map("TEntry", fieldbackground=[("focus", colors["control"])])
-        style.map("TCheckbutton", background=[("active", colors["control"])])
-        style.map("TRadiobutton", background=[("active", colors["control"])])
-
-        self.root.option_add("*TCombobox*Listbox.font", body_font)
-        self.root.option_add("*TCombobox*Listbox.background", colors["surface"])
-        self.root.option_add("*TCombobox*Listbox.foreground", colors["text"])
-        self.root.option_add("*TCombobox*Listbox.selectbackground", colors["element"])
-        self.root.option_add("*TCombobox*Listbox.selectforeground", colors["text"])
-        self.root.option_add("*Text.font", body_font)
-        self.root.option_add("*Text.background", colors["card"])
-        self.root.option_add("*Text.foreground", colors["text"])
-        self.root.option_add("*Text.insertBackground", colors["text"])
-        self.root.option_add("*Text.selectBackground", colors["element"])
-        self.root.option_add("*Text.selectForeground", colors["text"])
-        self.root.option_add("*Canvas.background", colors["card"])
-        self.root.option_add("*Canvas.highlightBackground", colors["border"])
-
-        # Dark window chrome: no light root background or focus border.
+        colors = self._NEVERLOSE_COLORS
         self.root.configure(bg=colors["bg"], highlightthickness=0)
-        self.root.option_add("*TNotebook.highlightThickness", 0)
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Setup keyboard shortcuts including Ctrl+S and ESC Emergency Stop."""
@@ -402,8 +170,8 @@ class PlaceBotGUI:
             close_fn()
         self.root.destroy()
 
-    def _create_tabs(self, notebook: ttk.Notebook) -> None:
-        """Create and add all tabs to notebook."""
+    def _create_tabs(self, parent: ctk.CTkFrame) -> None:
+        """Create all tabs and register their frames for segmented-button switching."""
         tabs: list[tuple[type[Any], str, str]] = [
             (SetupTab, "Setup", "setup_tab"),
             (ColorsTab, "Color Control", "colors_tab"),
@@ -412,50 +180,117 @@ class PlaceBotGUI:
         ]
 
         for tab_class, title, attr_name in tabs:
-            tab = tab_class(notebook, self)
+            tab = tab_class(parent, self)
             setattr(self, attr_name, tab)
-            notebook.add(tab.frame, text=title)
+            frame = tab.frame
+            frame._tab_title = title  # type: ignore[attr-defined]
+            if title == "Setup":
+                frame.pack(fill="both", expand=True)
 
     def setup_ui(self) -> None:
         """Create the main UI layout."""
-        main_frame = ttk.Frame(self.root)
-        main_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        main_frame = ctk.CTkFrame(self.root, fg_color="transparent")
+        main_frame.pack(fill="both", expand=True, padx=0, pady=0)
 
-        self._create_menu_bar()
+        self._create_menu_bar(main_frame)
 
-        self.notebook = ttk.Notebook(main_frame)
-        self.notebook.pack(fill="both", expand=True)
-        self._create_tabs(self.notebook)
+        content_frame = ctk.CTkFrame(main_frame, fg_color="transparent")
+        content_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        self.notebook = ctk.CTkSegmentedButton(
+            content_frame,
+            options=["Setup", "Color Control", "Preview & Debug", "Bot Control"],
+            command=self._on_tab_change,
+            fg_color=self._NEVERLOSE_COLORS["shell"],
+            hover_color=self._NEVERLOSE_COLORS["control"],
+            selected_color=self._NEVERLOSE_COLORS["element"],
+            selected_hover_color=self._NEVERLOSE_COLORS["element"],
+            text_color=self._NEVERLOSE_COLORS["text_muted"],
+            corner_radius=6,
+            height=32,
+        )
+        self.notebook.pack(fill="x", pady=(0, 8))
+
+        tabs_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
+        tabs_frame.pack(fill="both", expand=True)
+        self._create_tabs(tabs_frame)
 
         self._create_status_bar(main_frame)
 
+    def _on_tab_change(self, selected: str) -> None:
+        """Show the tab frame matching the selected segmented-button option."""
+        for tab in (self.setup_tab, self.colors_tab, self.preview_tab, self.control_tab):
+            if tab is None:
+                continue
+            frame = getattr(tab, "frame", None)
+            if frame is None:
+                continue
+            if getattr(frame, "_tab_title", None) == selected:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+
     def show_preview_tab(self) -> None:
-        """Switch the main notebook view to the Preview & Debug tab."""
+        """Switch the main tab view to the Preview & Debug tab."""
         if self.notebook is not None and self.preview_tab is not None:
+            frame = self.preview_tab.frame
             try:
-                self.notebook.select(self.preview_tab.frame)
-            except tk.TclError:
+                # CTkSegmentedButton uses set(); a plain notebook-like object
+                # exposes select(frame). Support both.
+                if hasattr(self.notebook, "select"):
+                    self.notebook.select(frame)
+                else:
+                    self.notebook.set("Preview & Debug")
+            except (tk.TclError, AttributeError):
                 pass
 
-    def _create_status_bar(self, parent: ttk.Frame) -> None:
+    def _create_status_bar(self, parent: ctk.CTkFrame) -> None:
         """Create status bar at bottom."""
-        self.status_frame = ttk.Frame(parent)
-        self.status_frame.pack(fill="x", pady=(5, 0))
-
-        self.status_label = ttk.Label(
-            self.status_frame, text="Ready", style="Info.TLabel"
+        separator = ctk.CTkFrame(
+            parent, height=1, fg_color=self._NEVERLOSE_COLORS["border"], corner_radius=0
         )
-        self.status_label.pack(side="left")
+        separator.pack(fill="x", padx=10, pady=(0, 5))
 
-        ttk.Separator(parent, orient="horizontal").pack(fill="x", pady=(2, 0))
+        self.status_frame = ctk.CTkFrame(
+            parent, fg_color=self._NEVERLOSE_COLORS["shell"], corner_radius=6
+        )
+        self.status_frame.pack(fill="x", padx=10, pady=(0, 8))
 
-    def _create_menu_bar(self) -> None:
-        """Create menu bar."""
-        menubar = tk.Menu(self.root)
-        self.root.config(menu=menubar)
+        self.status_label = ctk.CTkLabel(
+            self.status_frame, text="Ready", text_color=self._NEVERLOSE_COLORS["info"]
+        )
+        self.status_label.pack(side="left", padx=10, pady=6)
 
-        file_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="File", menu=file_menu)
+    def _create_menu_bar(self, parent: ctk.CTkFrame) -> None:
+        """Create a dark custom menu bar with File/View/Tools/Help dropdowns."""
+        colors = self._NEVERLOSE_COLORS
+        menu_bar = ctk.CTkFrame(
+            parent,
+            height=28,
+            fg_color=colors["bg"],
+            corner_radius=0,
+        )
+        menu_bar.pack(fill="x", side="top")
+
+        def _popup(menu: tk.Menu, widget: ctk.CTkButton) -> None:
+            x = widget.winfo_rootx()
+            y = widget.winfo_rooty() + widget.winfo_height()
+            menu.tk_popup(x, y)
+
+        def _make_menu() -> tk.Menu:
+            return tk.Menu(
+                self.root,
+                bg=colors["shell"],
+                fg=colors["text"],
+                activebackground=colors["element"],
+                activeforeground="#FFFFFF",
+                tearoff=0,
+                bd=1,
+                relief="flat",
+            )
+
+        # File menu
+        file_menu = _make_menu()
         file_menu.add_command(
             label="Save Settings",
             command=self.save_user_settings,
@@ -464,47 +299,56 @@ class PlaceBotGUI:
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_closing)
 
-        view_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="View", menu=view_menu)
-
-        font_menu = tk.Menu(view_menu, tearoff=0)
+        # View menu (with Font Size submenu)
+        view_menu = _make_menu()
+        font_menu = _make_menu()
         view_menu.add_cascade(label="Font Size", menu=font_menu)
-        font_menu.add_command(
-            label="Tiny (80%)", command=lambda: self._change_font_size(0.8)
-        )
-        font_menu.add_command(
-            label="Small (90%)", command=lambda: self._change_font_size(0.9)
-        )
-        font_menu.add_command(
-            label="Normal (100%)", command=lambda: self._change_font_size(1.0)
-        )
-        font_menu.add_command(
-            label="Large (120%)", command=lambda: self._change_font_size(1.2)
-        )
-        font_menu.add_command(
-            label="Extra Large (125%)", command=lambda: self._change_font_size(1.25)
-        )
-        font_menu.add_command(
-            label="Huge (150%)", command=lambda: self._change_font_size(1.5)
-        )
-        font_menu.add_command(
-            label="Giant (200%)", command=lambda: self._change_font_size(2.0)
-        )
 
-        tools_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="Tools", menu=tools_menu)
+        for label, scale in (
+            ("Tiny (80%)", 0.8),
+            ("Small (90%)", 0.9),
+            ("Normal (100%)", 1.0),
+            ("Large (120%)", 1.2),
+            ("Extra Large (125%)", 1.25),
+            ("Huge (150%)", 1.5),
+            ("Giant (200%)", 2.0),
+        ):
+            font_menu.add_command(
+                label=label,
+                command=functools.partial(self._change_font_size, scale),
+            )
+
+        # Tools menu
+        tools_menu = _make_menu()
         tools_menu.add_command(label="Open Log File", command=self._open_log_file)
         tools_menu.add_command(label="Open Logs Folder", command=self._open_logs_folder)
-        tools_menu.add_command(
-            label="Open Debug Folder", command=self._open_debug_folder
-        )
+        tools_menu.add_command(label="Open Debug Folder", command=self._open_debug_folder)
 
-        help_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="Help", menu=help_menu)
-        help_menu.add_command(
-            label="Keyboard Shortcuts", command=self._show_shortcuts
-        )
+        # Help menu
+        help_menu = _make_menu()
+        help_menu.add_command(label="Keyboard Shortcuts", command=self._show_shortcuts)
         help_menu.add_command(label="About", command=self._show_about)
+
+        menus = {
+            "File": file_menu,
+            "View": view_menu,
+            "Tools": tools_menu,
+            "Help": help_menu,
+        }
+        for label, menu in menus.items():
+            btn = ctk.CTkButton(
+                menu_bar,
+                text=label,
+                width=45,
+                height=24,
+                fg_color="transparent",
+                hover_color=colors["control"],
+                text_color=colors["text_muted"],
+                corner_radius=0,
+                border_width=0,
+            )
+            btn.configure(command=lambda m=menu, w=btn: _popup(m, w))
+            btn.pack(side="left", padx=2, pady=2)
 
     def _open_path_in_os(self, target_path: str, label: str) -> None:
         """Open a file or directory in the OS default viewer / file manager."""
@@ -567,10 +411,6 @@ class PlaceBotGUI:
         self.font_scale = scale
         self._setup_styling()
 
-        scaled_font = self.get_scaled_font(9)
-        self.root.option_add("*TCombobox*Listbox.font", scaled_font)
-        self.root.option_add("*Text.font", scaled_font)
-
         for tab in (
             self.setup_tab,
             self.colors_tab,
@@ -608,14 +448,15 @@ class PlaceBotGUI:
     def update_status(self, message: str, status_type: str = "info") -> None:
         """Update status bar message."""
         if hasattr(self, "status_label"):
-            style_map = {
-                "info": "Info.TLabel",
-                "success": "Success.TLabel",
-                "error": "Error.TLabel",
-                "warning": "Warning.TLabel",
+            colors = self._NEVERLOSE_COLORS
+            color_map = {
+                "info": colors["info"],
+                "success": colors["success"],
+                "error": colors["error"],
+                "warning": colors["warning"],
             }
             self.status_label.config(
-                text=message, style=style_map.get(status_type, "TLabel")
+                text=message, text_color=color_map.get(status_type, colors["text"])
             )
 
     def _save_preferences(self) -> None:
@@ -852,6 +693,54 @@ class PlaceBotGUI:
             pass
 
         self.root.after(QUEUE_PROCESS_INTERVAL, self.process_queue)
+
+
+    def _apply_dark_titlebar(self) -> None:
+        """Apply the Windows dark title bar (immersive dark mode + caption color)."""
+        try:
+            self.root.update()
+        except tk.TclError:
+            return
+        _enable_dark_titlebar(self.root)
+
+
+def _enable_dark_titlebar(window: tk.Tk) -> None:
+    """Set the native Windows title bar to dark via DwmSetWindowAttribute.
+
+    Uses DWMWA_USE_IMMERSIVE_DARK_MODE (20) and, on Windows 11,
+    DWMWA_CAPTION_COLOR (35) with a BGR value matching the menu bar
+    (#080C14 -> 0x00140C08). Safe to call on non-Windows platforms.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = window.winfo_id()
+        dwmapi = ctypes.windll.dwmapi
+
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        dark_attr = wintypes.DWORD(20)
+        dark_value = wintypes.DWORD(1)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd, ctypes.byref(dark_attr), ctypes.byref(dark_value), ctypes.sizeof(dark_value)
+        )
+
+        # DWMWA_CAPTION_COLOR = 35, BGR 0x00140C08 (#080C14)
+        caption_attr = wintypes.DWORD(35)
+        caption_value = wintypes.DWORD(0x00140C08)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd,
+            ctypes.byref(caption_attr),
+            ctypes.byref(caption_value),
+            ctypes.sizeof(caption_value),
+        )
+    except (AttributeError, OSError, tk.TclError):
+        logging.getLogger(__name__).debug(
+            "Could not apply dark title bar (unsupported OS or window state).",
+            exc_info=True,
+        )
 
 
 def _enable_dpi_awareness() -> None:
