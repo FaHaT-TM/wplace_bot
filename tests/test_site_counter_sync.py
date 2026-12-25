@@ -550,6 +550,9 @@ def test_bot_worker_syncs_limit_before_and_after_painting_and_respects_manual_ov
             if "to" in kw:
                 self.to = kw["to"]
 
+        def configure(self, **kw: Any) -> None:
+            self.config(**kw)
+
         def set(self, val: Any) -> None:
             self.val = int(val)
 
@@ -565,6 +568,9 @@ def test_bot_worker_syncs_limit_before_and_after_painting_and_respects_manual_ov
                 self.fg = kw["foreground"]
             if "style" in kw:
                 pass
+
+        def configure(self, **kw: Any) -> None:
+            self.config(**kw)
 
     tab = control_mod.ControlTab.__new__(control_mod.ControlTab)
     tab.data_manager = dm
@@ -866,7 +872,9 @@ def test_control_tab_stop_bot_gates_stopped_sync_on_auto_sync(
     tab = control_mod.ControlTab.__new__(control_mod.ControlTab)
     tab._pending_start_after_analysis = True
     tab._pending_dry_run_after_analysis = False
-    tab.stop_btn = types.SimpleNamespace(config=lambda **_kw: None)
+    tab.stop_btn = types.SimpleNamespace(
+        config=lambda **_kw: None, configure=lambda **_kw: None
+    )
     tab.bot_worker = types.SimpleNamespace(
         stop_bot=lambda: None, thread=None
     )
@@ -876,7 +884,9 @@ def test_control_tab_stop_bot_gates_stopped_sync_on_auto_sync(
         save_user_settings=lambda: None,
         root=types.SimpleNamespace(after_cancel=lambda _t: None, after=lambda *_a: None),
     )
-    tab.status_label = types.SimpleNamespace(config=lambda **_kw: None)
+    tab.status_label = types.SimpleNamespace(
+        config=lambda **_kw: None, configure=lambda **_kw: None
+    )
     tab._update_start_button_state = lambda: None
     tab.refresh_session_status = lambda: None
     tab.log_message = lambda _msg: None

@@ -595,6 +595,9 @@ def test_setup_tab_preserves_secondary_monitor_regions_and_resets_unplugged(
             if "state" in kwargs:
                 self.state = kwargs["state"]
 
+        def configure(self, **kwargs: Any) -> None:
+            self.config(**kwargs)
+
     tab = setup_mod.SetupTab.__new__(setup_mod.SetupTab)
     tab.data_manager = dm
     tab.main_window = types.SimpleNamespace(

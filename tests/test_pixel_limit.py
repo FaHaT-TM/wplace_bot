@@ -91,6 +91,9 @@ class FakeStyleWidget:
         if "text" in kwargs:
             self.text = str(kwargs["text"])
 
+    def configure(self, **kwargs: object) -> None:
+        self.config(**kwargs)
+
     def set(self, value: float) -> None:
         self.scale_value = float(value)
         # Real ttk.Scale invokes its command callback when .set() is called

@@ -532,7 +532,7 @@ class ColorsTab:
             and len(self.profile_undo_history[profile]) > 0
         )
 
-        self.undo_button.config(state="normal" if has_history else "disabled")
+        self.undo_button.configure(state="normal" if has_history else "disabled")
 
     def undo_last_change(self) -> None:
         """Restore previous color state."""
@@ -714,11 +714,11 @@ class ProfileCreationDialog:
         source_combo.pack(fill="x", pady=(5, 0))
 
         def on_copy_toggle() -> None:
-            source_combo.config(
+            source_combo.configure(
                 state="normal" if copy_var.get() else "disabled"
             )
 
-        copy_cb.config(command=on_copy_toggle)
+        copy_cb.configure(command=on_copy_toggle)
         on_copy_toggle()  # Initial state
 
         # Buttons

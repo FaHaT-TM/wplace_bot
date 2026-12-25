@@ -362,6 +362,9 @@ class _DummyStatus:
         if "text_color" in kw:
             self.fg = kw["text_color"]
 
+    def configure(self, **kw: Any) -> None:
+        self.config(**kw)
+
 
 def _make_setup_tab(tmp_path: Path) -> tuple[Any, DataManager, list[str]]:
     """Build a SetupTab instance with stubbed window and monitor query."""
@@ -373,7 +376,7 @@ def _make_setup_tab(tmp_path: Path) -> tuple[Any, DataManager, list[str]]:
     tab.counter_paint_status = _DummyStatus()
     tab.canvas_status = _DummyStatus()
     tab.palette_status = _DummyStatus()
-    tab.analyze_btn = types.SimpleNamespace(config=lambda **_kw: None)
+    tab.analyze_btn = types.SimpleNamespace(config=lambda **_kw: None, configure=lambda **_kw: None)
     log_messages: list[str] = []
 
     def _query_monitors() -> list[MonitorInfo]:

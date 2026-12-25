@@ -487,6 +487,9 @@ def test_control_tab_and_preview_tab_dry_run_ui_workflow(
             if "image" in kwargs:
                 self.image = kwargs["image"]
 
+        def configure(self, **kwargs: Any) -> None:
+            self.config(**kwargs)
+
         def insert(self, _pos: Any, value: str) -> None:
             self.lines.append(value)
 

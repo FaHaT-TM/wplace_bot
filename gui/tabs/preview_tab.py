@@ -134,7 +134,7 @@ class PreviewTab:
             (PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT), Image.Resampling.LANCZOS
         )
         photo = ImageTk.PhotoImage(img_copy)
-        self.image_label.config(image=photo, text="")
+        self.image_label.configure(image=photo, text="")
         self.image_label.image = photo
 
     def _load_debug_image(self, event: Any = None) -> None:
@@ -149,7 +149,7 @@ class PreviewTab:
                     self._display_pil_image(Image.fromarray(cached_rgb))
                     return
                 except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
-                    self.image_label.config(text=f"Error rendering preview: {exc}")
+                    self.image_label.configure(text=f"Error rendering preview: {exc}")
                     return
 
         dry_run_file = (
@@ -170,14 +170,14 @@ class PreviewTab:
                 with Image.open(filename) as disk_img:
                     self._display_pil_image(disk_img.convert("RGB"))
             except (OSError, RuntimeError, tk.TclError) as exc:
-                self.image_label.config(text=f"Error loading image: {exc}")
+                self.image_label.configure(text=f"Error loading image: {exc}")
         else:
             hint = (
                 "Dry-Run image not found. Click 'Dry Run (Preview)' in Bot Control first."
                 if image_type == "Dry-Run Diff"
                 else "Image not found. Run analysis first."
             )
-            self.image_label.config(text=hint)
+            self.image_label.configure(text=hint)
 
     def _refresh_debug_images(self) -> None:
         """Refresh debug image display."""
@@ -253,7 +253,7 @@ class PreviewTab:
         if dry_run_report:
             stats = f"{stats}\n{dry_run_report}\n"
 
-        self.stats_text.config(state="normal")
+        self.stats_text.configure(state="normal")
         self.stats_text.delete(1.0, tk.END)
         self.stats_text.insert(1.0, stats)
-        self.stats_text.config(state="disabled")
+        self.stats_text.configure(state="disabled")

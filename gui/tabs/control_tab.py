@@ -451,9 +451,9 @@ class ControlTab:
 
         btn_state = "normal" if (can_resume and not is_busy) else "disabled"
         if self.resume_btn is not None:
-            self.resume_btn.config(state=btn_state)
+            self.resume_btn.configure(state=btn_state)
         if self.reset_progress_btn is not None:
-            self.reset_progress_btn.config(state=btn_state)
+            self.reset_progress_btn.configure(state=btn_state)
 
         if self.session_info_label is not None:
             if can_resume:
@@ -463,7 +463,7 @@ class ControlTab:
                     if callable(summary_fn)
                     else {"painted": 0, "total_grid": 0}
                 )
-                self.session_info_label.config(
+                self.session_info_label.configure(
                     text=(
                         f"Saved session: {summary['painted']} pixels painted "
                         f"({summary['total_grid']} grid cells) — ready to resume"
@@ -471,7 +471,7 @@ class ControlTab:
                     text_color=COLORS["success"],
                 )
             else:
-                self.session_info_label.config(
+                self.session_info_label.configure(
                     text="Session progress: No saved progress",
                     text_color=COLORS["text_muted"],
                 )
@@ -511,10 +511,10 @@ class ControlTab:
         """Reset the entry to the valid styling."""
         if self.pixel_limit_entry is not None:
             try:
-                self.pixel_limit_entry.config(style="TEntry")
+                self.pixel_limit_entry.configure(style="TEntry")
             except (tk.TclError, AttributeError):
                 pass
-            self.pixel_limit_entry.config(
+            self.pixel_limit_entry.configure(
                 border_color=COLORS["border_strong"],
                 text_color=COLORS["text"],
             )
@@ -523,10 +523,10 @@ class ControlTab:
         """Highlight the entry with a warning styling."""
         if self.pixel_limit_entry is not None:
             try:
-                self.pixel_limit_entry.config(style="Warning.TEntry")
+                self.pixel_limit_entry.configure(style="Warning.TEntry")
             except (tk.TclError, AttributeError):
                 pass
-            self.pixel_limit_entry.config(
+            self.pixel_limit_entry.configure(
                 border_color=COLORS["warning"],
                 text_color=COLORS["warning"],
             )
@@ -585,7 +585,7 @@ class ControlTab:
 
         self._sync_in_progress = True
         if self.site_sync_label is not None and phase == "manual":
-            self.site_sync_label.config(
+            self.site_sync_label.configure(
                 text="Site Counter: Reading screen...", text_color=COLORS["text_muted"]
             )
 
@@ -613,7 +613,7 @@ class ControlTab:
         """Apply a ``SiteCounterReading`` on the Tkinter main thread."""
         if reading is None:
             if self.site_sync_label is not None:
-                self.site_sync_label.config(
+                self.site_sync_label.configure(
                     text="Site Counter: Not detected on screen (using manual limit)",
                     text_color=COLORS["text_muted"],
                 )
@@ -637,7 +637,7 @@ class ControlTab:
         self._syncing_pixel_limit = True
         try:
             if self.pixel_limit_scale is not None:
-                self.pixel_limit_scale.config(to=slider_max)
+                self.pixel_limit_scale.configure(to=slider_max)
                 self.pixel_limit_scale.set(min(synced_limit, slider_max))
             if self.pixel_limit_var is not None:
                 self.pixel_limit_var.set(synced_limit)
@@ -651,7 +651,7 @@ class ControlTab:
 
         if self.site_sync_label is not None:
             if int(reading.available) > 0:
-                self.site_sync_label.config(
+                self.site_sync_label.configure(
                     text=(
                         f"Site Counter: {reading.available} / {reading.maximum} "
                         f"available ({reading.source_label})"
@@ -659,7 +659,7 @@ class ControlTab:
                     text_color=COLORS["success"],
                 )
             else:
-                self.site_sync_label.config(
+                self.site_sync_label.configure(
                     text=(
                         f"Site Counter: 0 / {reading.maximum} "
                         f"(recharging — {reading.source_label})"
@@ -803,7 +803,7 @@ class ControlTab:
         self._pending_dry_run_after_analysis = False
 
         if self.stop_btn is not None:
-            self.stop_btn.config(state="disabled")
+            self.stop_btn.configure(state="disabled")
 
         analysis_worker = getattr(self.main_window, "analysis_worker", None)
         if analysis_worker is not None and hasattr(analysis_worker, "stop_analysis"):
@@ -818,29 +818,29 @@ class ControlTab:
             self.main_window.is_running = False
             self._update_start_button_state()
             self.refresh_session_status()
-            self.status_label.config(text="Stopped")
+            self.status_label.configure(text="Stopped")
             self.log_message("Operation canceled by user before painting started.")
             if self.auto_sync_enabled:
                 self.request_site_limit_sync(phase="stopped")
         else:
-            self.status_label.config(text="Stopping...")
+            self.status_label.configure(text="Stopping...")
             self.log_message("Emergency Stop requested - halting bot...")
 
     def _prepare_bot_start(self, *, dry_run: bool = False) -> None:
         """Prepare UI controls for active bot or Dry-Run execution."""
         self.main_window.is_running = True
-        self.start_btn.config(state="disabled")
+        self.start_btn.configure(state="disabled")
         if self.resume_btn is not None:
-            self.resume_btn.config(state="disabled")
+            self.resume_btn.configure(state="disabled")
         if self.reset_progress_btn is not None:
-            self.reset_progress_btn.config(state="disabled")
+            self.reset_progress_btn.configure(state="disabled")
         if self.dry_run_btn is not None:
-            self.dry_run_btn.config(state="disabled")
+            self.dry_run_btn.configure(state="disabled")
         if self.stop_btn is not None:
-            self.stop_btn.config(state="normal")
+            self.stop_btn.configure(state="normal")
         mode_name = self._selected_paint_mode().name if not dry_run else "Dry-Run"
         if dry_run:
-            self.status_label.config(
+            self.status_label.configure(
                 text="Dry-Run: moving cursor without clicking (Stop / ESC / move mouse to cancel)"
             )
             self.log_message(
@@ -848,7 +848,7 @@ class ControlTab:
                 "Press Stop, ESC, or move mouse to cancel."
             )
         else:
-            self.status_label.config(
+            self.status_label.configure(
                 text=f"Painting ({mode_name} mode)... (press Stop or move mouse to cancel)"
             )
             self.log_message(
@@ -864,10 +864,10 @@ class ControlTab:
             self._pending_dry_run_after_analysis = False
             self.main_window.is_running = False
             if self.stop_btn is not None:
-                self.stop_btn.config(state="disabled")
+                self.stop_btn.configure(state="disabled")
             self._update_start_button_state()
             self.refresh_session_status()
-            self.status_label.config(text="Ready")
+            self.status_label.configure(text="Ready")
             return
 
         enabled_colors = self.main_window.get_enabled_colors()
@@ -897,27 +897,27 @@ class ControlTab:
         """Update primary Start button text when Dry-run mode checkbox is toggled."""
         if self.start_btn is not None and self.dry_run_var is not None:
             label = "Run Dry-Run" if self.dry_run_var.get() else "Start Painting"
-            self.start_btn.config(text=label)
+            self.start_btn.configure(text=label)
 
     def _update_start_button_state(self) -> None:
         """Update Start and Dry Run button states based on analysis data and reanalyze checkbox."""
         should_enable = self.data_manager.has_analysis_data() or self.reanalyze_var.get()
         target_state = "normal" if should_enable else "disabled"
-        self.start_btn.config(state=target_state)
+        self.start_btn.configure(state=target_state)
         if self.dry_run_btn is not None:
-            self.dry_run_btn.config(state=target_state)
+            self.dry_run_btn.configure(state=target_state)
 
     def log_message(self, message: str) -> None:
         """Append a message line to the log widget (must be called on main thread)."""
-        self.log_text.config(state="normal")
+        self.log_text.configure(state="normal")
         self.log_text.insert(tk.END, f"{message}\n")
         self.log_text.see(tk.END)
-        self.log_text.config(state="disabled")
+        self.log_text.configure(state="disabled")
 
     def update_progress(self, progress: float, status_text: str) -> None:
         """Update progress bar and status."""
         self.progress_var.set(progress)
-        self.status_label.config(text=status_text)
+        self.status_label.configure(text=status_text)
 
     def on_analysis_error(self, error_message: str) -> None:
         """Reset running state and controls if reanalysis fails."""
@@ -925,10 +925,10 @@ class ControlTab:
         self._pending_dry_run_after_analysis = False
         self.main_window.is_running = False
         if self.stop_btn is not None:
-            self.stop_btn.config(state="disabled")
+            self.stop_btn.configure(state="disabled")
         self._update_start_button_state()
         self.refresh_session_status()
-        self.status_label.config(text=f"Analysis failed: {error_message}")
+        self.status_label.configure(text=f"Analysis failed: {error_message}")
 
     def on_dry_run_complete(
         self,
@@ -946,7 +946,7 @@ class ControlTab:
         self._pending_dry_run_after_analysis = False
         self.main_window.is_running = False
         if self.stop_btn is not None:
-            self.stop_btn.config(state="disabled")
+            self.stop_btn.configure(state="disabled")
         self._update_start_button_state()
         self.refresh_session_status()
 
@@ -965,21 +965,21 @@ class ControlTab:
 
         eta = format_duration(plan.estimated_seconds)
         if stopped_by_user:
-            self.status_label.config(
+            self.status_label.configure(
                 text=(
                     f"Dry-run stopped by user ({traced}/{plan.total_planned_pixels} "
                     f"pixels traced, 0 clicks)"
                 )
             )
         elif cancelled_by_mouse:
-            self.status_label.config(
+            self.status_label.configure(
                 text=(
                     f"Dry-run canceled by mouse ({traced}/{plan.total_planned_pixels} "
                     f"pixels traced, 0 clicks)"
                 )
             )
         else:
-            self.status_label.config(
+            self.status_label.configure(
                 text=(
                     f"Dry-run complete: {traced} pixels traced, "
                     f"ETA {eta} (0 clicks)"
@@ -999,33 +999,33 @@ class ControlTab:
         self._pending_dry_run_after_analysis = False
         self.main_window.is_running = False
         if self.stop_btn is not None:
-            self.stop_btn.config(state="disabled")
-        self.start_btn.config(state="normal")
+            self.stop_btn.configure(state="disabled")
+        self.start_btn.configure(state="normal")
         if self.dry_run_btn is not None:
-            self.dry_run_btn.config(state="normal")
+            self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
 
         if stopped_by_user:
-            self.status_label.config(text=f"Stopped by user ({total_painted} pixels)")
+            self.status_label.configure(text=f"Stopped by user ({total_painted} pixels)")
             self.log_message(
                 f"Bot stopped by Emergency Stop. Total pixels painted: {total_painted}"
             )
         elif cancelled_by_mouse:
-            self.status_label.config(
+            self.status_label.configure(
                 text=f"Canceled by mouse ({total_painted} pixels)"
             )
             self.log_message(
                 f"Bot canceled by mouse movement. Total pixels painted: {total_painted}"
             )
         elif limit_reached:
-            self.status_label.config(
+            self.status_label.configure(
                 text=f"Pixel limit reached! ({total_painted} pixels)"
             )
             self.log_message(
                 f"Bot stopped - pixel limit reached! Total pixels painted: {total_painted}"
             )
         else:
-            self.status_label.config(
+            self.status_label.configure(
                 text=f"Painting complete! ({total_painted} pixels)"
             )
             self.log_message(
@@ -1038,19 +1038,19 @@ class ControlTab:
         self._pending_dry_run_after_analysis = False
         self.main_window.is_running = False
         if self.stop_btn is not None:
-            self.stop_btn.config(state="disabled")
-        self.start_btn.config(state="normal")
+            self.stop_btn.configure(state="disabled")
+        self.start_btn.configure(state="normal")
         if self.dry_run_btn is not None:
-            self.dry_run_btn.config(state="normal")
+            self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
-        self.status_label.config(text=f"Error: {error_message}")
+        self.status_label.configure(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
 
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""
-        self.start_btn.config(state="normal")
+        self.start_btn.configure(state="normal")
         if self.dry_run_btn is not None:
-            self.dry_run_btn.config(state="normal")
+            self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
 
         if getattr(self, "_pending_dry_run_after_analysis", False):
@@ -1066,7 +1066,7 @@ class ControlTab:
         """Refresh fonts when scaling changes."""
         if hasattr(self, "cancel_info"):
             font = self.main_window.get_scaled_font(9, "italic")
-            self.cancel_info.config(font=font)
+            self.cancel_info.configure(font=font)
 
     def _add_separator(self) -> None:
         """Add visual separator."""

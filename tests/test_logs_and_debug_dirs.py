@@ -6,6 +6,7 @@ import importlib
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -247,7 +248,7 @@ def test_all_debug_images_saved_into_debug_subdir_without_root_clutter(
     ptab = preview_mod.PreviewTab.__new__(preview_mod.PreviewTab)
     ptab._last_dry_run_image_rgb = None
     ptab._last_dry_run_image_path = None
-    ptab.image_label = types.SimpleNamespace(config=lambda **_kw: None)
+    ptab.image_label = types.SimpleNamespace(config=lambda **_kw: None, configure=lambda **_kw: None)
     ptab._display_pil_image = lambda pil_img: displayed_sizes.append(pil_img.size)  # type: ignore[method-assign]
 
     for label in (

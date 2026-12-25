@@ -432,13 +432,13 @@ class PlaceBotGUI:
 
     def show_spinner(self, widget: Any, text: str = "Loading...") -> None:
         """Show loading spinner on widget."""
-        if hasattr(widget, "config"):
-            widget.config(text=f"⟳ {text}", state="disabled")
+        if hasattr(widget, "configure"):
+            widget.configure(text=f"⟳ {text}", state="disabled")
 
     def hide_spinner(self, widget: Any, original_text: str) -> None:
         """Hide loading spinner and restore widget."""
-        if hasattr(widget, "config"):
-            widget.config(text=original_text, state="normal")
+        if hasattr(widget, "configure"):
+            widget.configure(text=original_text, state="normal")
 
     def log_message(self, message: str, level: str = "info") -> None:
         """Log message and update status."""
@@ -455,7 +455,7 @@ class PlaceBotGUI:
                 "error": colors["error"],
                 "warning": colors["warning"],
             }
-            self.status_label.config(
+            self.status_label.configure(
                 text=message, text_color=color_map.get(status_type, colors["text"])
             )
 
