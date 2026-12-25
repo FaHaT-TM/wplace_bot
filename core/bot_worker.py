@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 import types
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
@@ -36,6 +37,7 @@ module_logger = logging.getLogger(__name__)
 MOUSE_CANCEL_THRESHOLD_PX: int = 10
 PALETTE_SWITCH_DELAY_SECONDS: float = 0.2
 PROGRESS_UPDATE_INTERVAL: int = 10
+BOT_STALL_SECONDS: float = 90.0
 
 
 class MousePoint(Protocol):
@@ -87,6 +89,13 @@ class BotWorker:
         self.logger = get_logger()
         self.last_bot_mouse_pos: MousePoint | None = None
         self.mouse_moved: bool = False
+        # Monotonic generation token: bumped on every start so a stuck
+        # previous run can be superseded instead of silently blocking the UI.
+        self._generation: int = 0
+        self._started_monotonic: float = 0.0
+        self._last_progress_monotonic: float = 0.0
+        self._watchdog: threading.Timer | None = None
+        self._tls = threading.local()
         self._paint_mode: PaintingMode = resolve_painting_mode(
             DEFAULT_PAINT_MODE_ID
         )
@@ -205,13 +214,19 @@ class BotWorker:
         enabled_colors: list[dict[str, Any]],
         settings: dict[str, Any],
     ) -> None:
-        """Start live painting or Dry-Run simulation in a daemon background thread."""
+        """Start live painting or Dry-Run simulation in a daemon background thread.
+
+        A previously stuck run (thread still alive) is superseded by a fresh
+        generation token instead of being silently ignored, so the UI can always
+        recover and retry.
+        """
         if self.thread is not None and self.thread.is_alive():
             module_logger.warning(
-                "BotWorker thread is already running; ignoring duplicate start."
+                "BotWorker thread is still alive; superseding stuck run with a fresh one."
             )
-            return
+            self._stop_event.set()
 
+        self._cancel_watchdog()
         is_dry_run = bool(settings.get("dry_run", False))
         self._paint_mode = resolve_painting_mode(
             settings.get("paint_mode", DEFAULT_PAINT_MODE_ID)
@@ -219,29 +234,84 @@ class BotWorker:
         self._move_duration_s = self._paint_mode.move_duration_s
         self._apply_paint_mode_to_backend()
 
+        self._generation += 1
+        generation = self._generation
         self._stop_event.clear()
         self.is_running = True
         self.stopped_by_user = False
         self.mouse_moved = False
+        self._last_progress_monotonic = time.monotonic()
         self.last_bot_mouse_pos = (
             None if is_dry_run else self._get_mouse().position()
         )
         self.thread = threading.Thread(
             target=self._bot_worker,
-            args=(message_queue, enabled_colors, settings),
+            args=(message_queue, enabled_colors, settings, generation),
             daemon=True,
         )
         self.thread.start()
+        self._arm_watchdog(message_queue, generation)
+
+    def _arm_watchdog(
+        self, message_queue: queue.Queue[dict[str, Any]], generation: int
+    ) -> None:
+        """Force-stop the bot if no progress is made for BOT_STALL_SECONDS."""
+        self._cancel_watchdog()
+        self._watchdog = threading.Timer(
+            BOT_STALL_SECONDS,
+            self._watchdog_fire,
+            args=(message_queue, generation),
+        )
+        self._watchdog.daemon = True
+        self._watchdog.start()
+
+    def _cancel_watchdog(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
+
+    def _watchdog_fire(
+        self, message_queue: queue.Queue[dict[str, Any]], generation: int
+    ) -> None:
+        """Watchdog callback: abort a run that has made no progress for the stall budget."""
+        if not self.is_running or self._generation != generation:
+            return
+        elapsed = time.monotonic() - self._started_monotonic
+        module_logger.error(
+            "Bot made no progress for %.0fs (run elapsed %.0fs); forcing stop.",
+            BOT_STALL_SECONDS,
+            elapsed,
+        )
+        self.stopped_by_user = True
+        self.is_running = False
+        self._stop_event.set()
+        message_queue.put(
+            {
+                "type": "bot_error",
+                "error": (
+                    f"Bot stalled (no progress for {BOT_STALL_SECONDS:.0f}s) "
+                    "and was stopped."
+                ),
+            }
+        )
 
     def stop_bot(self) -> None:
         """Request immediate stop of the painting bot or Dry-Run simulation (Emergency Stop)."""
+        self._cancel_watchdog()
         self.stopped_by_user = True
         self.is_running = False
         self._stop_event.set()
 
     def _should_stop(self) -> bool:
-        """Check whether execution was halted by Emergency Stop or flag."""
+        """Check whether execution was halted by Emergency Stop, flag, or superseded."""
+        my_gen = getattr(self._tls, "generation", None)
+        if my_gen is not None and self._generation != my_gen:
+            return True
         return not self.is_running or self._stop_event.is_set()
+
+    def _note_progress(self) -> None:
+        """Record that the bot made progress, resetting the stall watchdog."""
+        self._last_progress_monotonic = time.monotonic()
 
     def _sleep_interruptibly(self, duration_seconds: float) -> bool:
         """Wait up to ``duration_seconds``; return ``True`` immediately if stop was requested."""
@@ -419,6 +489,7 @@ class BotWorker:
             return total_simulated
 
         progress_pct = (total_simulated / total_planned) * 100.0
+        self._note_progress()
         message_queue.put(
             {
                 "type": "progress",
@@ -442,6 +513,7 @@ class BotWorker:
 
             if (pos_i + 1) % PROGRESS_UPDATE_INTERVAL == 0 or pos_i == target_len - 1:
                 pct = (total_simulated / total_planned) * 100.0
+                self._note_progress()
                 message_queue.put(
                     {
                         "type": "progress",
@@ -469,11 +541,14 @@ class BotWorker:
         message_queue: queue.Queue[dict[str, Any]],
         enabled_colors: list[dict[str, Any]],
         settings: dict[str, Any],
+        generation: int,
     ) -> None:
         """Execute Dry-Run simulation or live painting loop in a background thread."""
         total_pixels_painted = 0
         is_dry_run = bool(settings.get("dry_run", False))
         auto_sync_enabled = bool(settings.get("auto_sync_site_limit", False))
+        self._started_monotonic = time.monotonic()
+        self._tls.generation = generation
         try:
             pre_reading = self._sync_site_counter(
                 "before_paint",
@@ -631,7 +706,9 @@ class BotWorker:
                 module_logger.exception("Unhandled error in BotWorker")
                 message_queue.put({"type": "bot_error", "error": str(exc)})
         finally:
-            self.is_running = False
+            self._cancel_watchdog()
+            if self._generation == generation:
+                self.is_running = False
 
     def _paint_planned_entry(
         self,
@@ -655,6 +732,7 @@ class BotWorker:
         )
 
         progress = (total_pixels_painted / pixel_limit) * 100
+        self._note_progress()
         message_queue.put(
             {
                 "type": "progress",
@@ -683,6 +761,7 @@ class BotWorker:
 
             if (pos_i + 1) % PROGRESS_UPDATE_INTERVAL == 0 or pos_i == target_len - 1:
                 progress = (total_pixels_painted / pixel_limit) * 100
+                self._note_progress()
                 message_queue.put(
                     {
                         "type": "progress",
