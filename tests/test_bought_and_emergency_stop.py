@@ -923,3 +923,229 @@ def test_stale_analysis_complete_message_is_ignored(monkeypatch: pytest.MonkeyPa
     assert calls["enable_start_button"] == []
     assert calls["on_analysis_complete"] == []
     assert calls["analysis_complete"] == []
+
+
+def test_bot_worker_paints_with_manual_override_when_site_counter_reports_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manual pixel limit must override a zero site-counter reading.
+
+    A pre-painting ``before_paint`` sync that reads 0 available charges used to
+    abort the run with ``bot_complete(total_painted=0, limit_reached=True)`` —
+    painting never started, so a Stop pressed afterwards printed "Operation
+    canceled by user before painting started." A user-set manual limit must
+    let the run paint anyway (the counter reading may be stale or misread).
+    """
+    from core.bot_worker import BotWorker
+    from core.site_counter import SiteCounterReading
+
+    dm = types.SimpleNamespace(
+        canvas_region=(100, 100, 500, 500),
+        palette_region=(100, 700, 400, 50),
+        color_position_map={(237, 28, 36): (120, 720)},
+        pixel_map={
+            (10, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+    )
+    pos = types.SimpleNamespace(x=0, y=0)
+    clicks: list[tuple[int, int]] = []
+
+    class StubMouse:
+        def position(self) -> types.SimpleNamespace:
+            return pos
+
+        def click(self, x: int, y: int) -> None:
+            pos.x, pos.y = x, y
+            clicks.append((x, y))
+
+    worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
+
+    zero_reading = SiteCounterReading(
+        available=0,
+        maximum=100,
+        raw_text="0/100",
+        source_label="manual",
+        region=(0, 0, 1, 1),
+    )
+
+    def _zero_before_paint(phase: str, *args: Any, **kwargs: Any):
+        if phase == "before_paint":
+            return zero_reading
+        return None
+
+    monkeypatch.setattr(worker, "_sync_site_counter", _zero_before_paint)
+
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {
+            "pixel_limit": 10,
+            "tolerance": 1,
+            "delay": 0,
+            "auto_sync_site_limit": True,
+            "manual_limit_override": True,
+        },
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=5.0)
+
+    messages: list[dict[str, Any]] = []
+    while not msg_queue.empty():
+        messages.append(msg_queue.get_nowait())
+
+    # Painting must actually happen: the manual limit is honored.
+    assert clicks, "bot must paint at least one pixel when a manual limit is set"
+    complete = next(m for m in messages if m["type"] == "bot_complete")
+    assert complete["total_painted"] > 0
+    assert complete["limit_reached"] is False
+
+
+def test_bot_worker_refuses_paint_without_manual_override_on_zero_counter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a manual override, a zero site-counter reading must still abort.
+
+    Preserves the guard that waits for charges when the user has not set a
+    manual pixel limit — the abort path must not silently paint 0 pixels.
+    """
+    from core.bot_worker import BotWorker
+    from core.site_counter import SiteCounterReading
+
+    dm = types.SimpleNamespace(
+        canvas_region=(100, 100, 500, 500),
+        palette_region=(100, 700, 400, 50),
+        color_position_map={(237, 28, 36): (120, 720)},
+        pixel_map={
+            (10, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+    )
+    pos = types.SimpleNamespace(x=0, y=0)
+    clicks: list[tuple[int, int]] = []
+
+    class StubMouse:
+        def position(self) -> types.SimpleNamespace:
+            return pos
+
+        def click(self, x: int, y: int) -> None:
+            pos.x, pos.y = x, y
+            clicks.append((x, y))
+
+    worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
+
+    zero_reading = SiteCounterReading(
+        available=0,
+        maximum=100,
+        raw_text="0/100",
+        source_label="manual",
+        region=(0, 0, 1, 1),
+    )
+
+    def _zero_before_paint(phase: str, *args: Any, **kwargs: Any):
+        if phase == "before_paint":
+            return zero_reading
+        return None
+
+    monkeypatch.setattr(worker, "_sync_site_counter", _zero_before_paint)
+
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": True},
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=5.0)
+
+    messages: list[dict[str, Any]] = []
+    while not msg_queue.empty():
+        messages.append(msg_queue.get_nowait())
+
+    assert clicks == [], "bot must not click when the site counter reports 0"
+    complete = next(m for m in messages if m["type"] == "bot_complete")
+    assert complete["total_painted"] == 0
+    assert complete["limit_reached"] is True
+
+
+def test_execute_bot_start_resets_pending_start_flags_after_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Successful bot start must clear pending-analysis flags immediately.
+
+    If ``_pending_start_after_analysis`` survives a successful ``start_bot``, a
+    later Stop (or emergency stop) on a run that errored before painting prints
+    "Operation canceled by user before painting started." even though the bot
+    thread had been dispatched. The flags must be cleared once start succeeds.
+    """
+    fake_tk = types.ModuleType("tkinter")
+    fake_ttk = types.ModuleType("tkinter.ttk")
+    fake_msgbox = types.ModuleType("tkinter.messagebox")
+    fake_tk.END = "end"  # type: ignore[attr-defined]
+    fake_tk.TclError = RuntimeError  # type: ignore[attr-defined]
+    fake_tk.ttk = fake_ttk  # type: ignore[attr-defined]
+    fake_tk.messagebox = fake_msgbox  # type: ignore[attr-defined]
+    fake_ttk.Style = lambda: types.SimpleNamespace(configure=lambda *a, **kw: None)  # type: ignore[attr-defined]
+
+    fake_ctk = types.ModuleType("customtkinter")
+    for _ctk_name in (
+        "CTk",
+        "CTkFrame",
+        "CTkButton",
+        "CTkLabel",
+        "CTkSlider",
+        "CTkOptionMenu",
+        "CTkComboBox",
+        "CTkCheckBox",
+        "CTkSwitch",
+        "CTkScrollbar",
+        "CTkScrollableFrame",
+        "CTkTextbox",
+        "CTkProgressbar",
+        "CTkSegmentedButton",
+        "set_appearance_mode",
+        "set_default_color_theme",
+    ):
+        setattr(fake_ctk, _ctk_name, lambda *a, **kw: types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
+    monkeypatch.setitem(sys.modules, "tkinter.ttk", fake_ttk)
+    monkeypatch.setitem(sys.modules, "tkinter.messagebox", fake_msgbox)
+    monkeypatch.setitem(sys.modules, "customtkinter", fake_ctk)
+    monkeypatch.delitem(sys.modules, "gui.tabs.control_tab", raising=False)
+
+    import gui.tabs.control_tab as control_tab_mod
+
+    ControlTab = control_tab_mod.ControlTab
+
+    started_settings: list[dict[str, Any]] = []
+
+    tab = ControlTab.__new__(ControlTab)
+    tab.data_manager = types.SimpleNamespace()
+    tab.max_pixel_limit = 5000
+    tab._syncing_pixel_limit = False
+    tab._last_valid_pixel_limit = 500
+    tab._manual_limit_override = False
+    tab.auto_sync_var = types.SimpleNamespace(get=lambda: False)
+    tab._pending_start_after_analysis = True
+    tab._pending_dry_run_after_analysis = True
+    tab.pixel_limit_var = types.SimpleNamespace(get=lambda: 500)
+    tab.pixel_limit_entry = types.SimpleNamespace(focus_set=lambda: None)
+    tab.paint_mode_var = types.SimpleNamespace(get=lambda: "Balanced")
+    tab.message_queue = queue.Queue()
+    tab.bot_worker = types.SimpleNamespace(
+        start_bot=lambda q, colors, settings: started_settings.append(settings),
+    )
+    tab.main_window = types.SimpleNamespace(
+        get_enabled_colors=lambda: [{"id": 7, "name": "Red", "rgb": [1, 2, 3]}],
+        setup_tab=types.SimpleNamespace(
+            tolerance_var=types.SimpleNamespace(get=lambda: 2),
+            delay_var=types.SimpleNamespace(get=lambda: 15),
+        ),
+    )
+
+    monkeypatch.setattr(tab, "_validate_pixel_limit_for_start", lambda: 500)
+
+    tab._execute_bot_start(dry_run=False)
+
+    assert started_settings, "bot start must have been dispatched"
+    assert tab._pending_start_after_analysis is False
+    assert tab._pending_dry_run_after_analysis is False
