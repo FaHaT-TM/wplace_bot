@@ -114,7 +114,11 @@ class PlaceBotGUI:
         """
         style = ttk.Style()
 
-        for theme_name in ("vista", "clam", "default"):
+        # The native "vista" theme ignores custom background colors for buttons,
+        # notebook tabs, checkbuttons, scales, and frames on Windows, leaving
+        # light system widget surfaces on a dark window. Use the "clam" theme,
+        # which honors explicit background/foreground configuration everywhere.
+        for theme_name in ("clam", "default"):
             try:
                 style.theme_use(theme_name)
                 break
@@ -173,6 +177,7 @@ class PlaceBotGUI:
             padding=(12, 6),
             background=colors["element"],
             foreground=colors["text"],
+            disabledforeground=colors["text_muted"],
             bordercolor=colors["border"],
             focuscolor=colors["element"],
         )
@@ -192,23 +197,34 @@ class PlaceBotGUI:
             relief=[("pressed", "sunken")],
         )
 
-        style.configure("TNotebook", background=colors["bg"])
+        style.configure(
+            "TNotebook",
+            background=colors["bg"],
+            bordercolor=colors["border"],
+            lightcolor=colors["border"],
+            darkcolor=colors["border"],
+        )
         style.configure(
             "TNotebook.Tab",
             font=body_font,
             padding=(14, 8),
             background=colors["surface"],
             foreground=colors["text_muted"],
+            bordercolor=colors["border"],
+            lightcolor=colors["border"],
+            darkcolor=colors["border"],
         )
         style.map(
             "TNotebook.Tab",
             background=[
                 ("selected", colors["element"]),
                 ("active", colors["surface_alt"]),
+                ("disabled", colors["control"]),
             ],
             foreground=[
                 ("selected", colors["text"]),
                 ("active", colors["text"]),
+                ("disabled", colors["text_faint"]),
             ],
         )
 
@@ -217,6 +233,8 @@ class PlaceBotGUI:
             font=body_font,
             background=colors["surface"],
             bordercolor=colors["border"],
+            lightcolor=colors["border"],
+            darkcolor=colors["border"],
             focuscolor=colors["surface"],
         )
         style.configure(
@@ -226,9 +244,71 @@ class PlaceBotGUI:
             background=colors["surface"],
         )
 
-        style.configure("TLabel", font=body_font, foreground=colors["text"])
-        style.configure("TCheckbutton", font=body_font, foreground=colors["text"])
-        style.configure("TRadiobutton", font=body_font, foreground=colors["text"])
+        style.configure(
+            "TLabel",
+            font=body_font,
+            foreground=colors["text"],
+            background=colors["surface"],
+        )
+        style.configure(
+            "TCheckbutton",
+            font=body_font,
+            foreground=colors["text"],
+            background=colors["surface"],
+            disabledforeground=colors["text_faint"],
+        )
+        style.configure(
+            "TRadiobutton",
+            font=body_font,
+            foreground=colors["text"],
+            background=colors["surface"],
+            disabledforeground=colors["text_faint"],
+        )
+
+        style.configure("TFrame", background=colors["surface"])
+
+        # Scale (slider): dark trough on the frame background, accent slider.
+        style.configure(
+            "TScale",
+            background=colors["element"],
+            bordercolor=colors["border"],
+            troughcolor=colors["control"],
+        )
+        style.configure(
+            "Horizontal.TScale",
+            background=colors["element"],
+            bordercolor=colors["border"],
+            troughcolor=colors["control"],
+        )
+        style.configure(
+            "Vertical.TScale",
+            background=colors["element"],
+            bordercolor=colors["border"],
+            troughcolor=colors["control"],
+        )
+
+        style.configure(
+            "TScrollbar",
+            background=colors["control"],
+            bordercolor=colors["border"],
+            arrowcolor=colors["text_muted"],
+            lightcolor=colors["border"],
+            darkcolor=colors["border"],
+        )
+        style.map(
+            "TScrollbar",
+            background=[("active", colors["element"])],
+            arrowcolor=[("active", colors["text"])],
+        )
+
+        style.configure(
+            "TSeparator",
+            background=colors["border"],
+            bordercolor=colors["border"],
+            lightcolor=colors["border"],
+            darkcolor=colors["border"],
+        )
+
         style.configure(
             "TCombobox",
             font=body_font,
@@ -280,6 +360,14 @@ class PlaceBotGUI:
         self.root.option_add("*Text.background", colors["card"])
         self.root.option_add("*Text.foreground", colors["text"])
         self.root.option_add("*Text.insertBackground", colors["text"])
+        self.root.option_add("*Text.selectBackground", colors["element"])
+        self.root.option_add("*Text.selectForeground", colors["text"])
+        self.root.option_add("*Canvas.background", colors["card"])
+        self.root.option_add("*Canvas.highlightBackground", colors["border"])
+
+        # Dark window chrome: no light root background or focus border.
+        self.root.configure(bg=colors["bg"], highlightthickness=0)
+        self.root.option_add("*TNotebook.highlightThickness", 0)
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Setup keyboard shortcuts including Ctrl+S and ESC Emergency Stop."""
