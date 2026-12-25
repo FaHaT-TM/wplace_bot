@@ -506,6 +506,7 @@ def test_control_tab_resume_bypasses_reanalysis_and_reset_clears_session(
     tab.bot_worker = types.SimpleNamespace(
         start_bot=lambda q, colors, settings: started_settings.append(settings),
         stop_bot=lambda: None,
+        supersede=lambda: None,
         thread=None,
     )
     tab.main_window = types.SimpleNamespace(

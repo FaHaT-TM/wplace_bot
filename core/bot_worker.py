@@ -107,6 +107,7 @@ class BotWorker:
         message_queue: queue.Queue[dict[str, Any]],
         *,
         auto_sync_enabled: bool = False,
+        generation: int | None = None,
     ) -> SiteCounterReading | None:
         """Read the wplace.live pixel counter and enqueue UI update if available."""
         reading: SiteCounterReading | None = None
@@ -125,13 +126,14 @@ class BotWorker:
             return None
 
         if reading is not None:
-            message_queue.put(
-                {
-                    "type": "site_limit_synced",
-                    "reading": reading,
-                    "phase": phase,
-                }
-            )
+            message = {
+                "type": "site_limit_synced",
+                "reading": reading,
+                "phase": phase,
+            }
+            if generation is not None:
+                message["generation"] = generation
+            message_queue.put(message)
         return reading
 
     def _get_mouse(self) -> MouseController:
@@ -292,6 +294,7 @@ class BotWorker:
                     f"Bot stalled (no progress for {BOT_STALL_SECONDS:.0f}s) "
                     "and was stopped."
                 ),
+                "generation": generation,
             }
         )
 
@@ -300,6 +303,19 @@ class BotWorker:
         self._cancel_watchdog()
         self.stopped_by_user = True
         self.is_running = False
+        self._stop_event.set()
+
+    def supersede(self) -> None:
+        """Mark any currently-running bot run as superseded by a newer one.
+
+        Bumps the generation token immediately (before a new run's worker
+        thread is started) so that messages still being emitted by a
+        slow/stuck previous run — e.g. a delayed ``bot_complete`` from its
+        after-paint site-counter sync — are treated as stale by the main
+        thread and cannot clear the pending state of the new run.
+        """
+        self._cancel_watchdog()
+        self._generation += 1
         self._stop_event.set()
 
     def _should_stop(self) -> bool:
@@ -390,6 +406,7 @@ class BotWorker:
         plan: PaintPlan,
         settings: dict[str, Any],
         message_queue: queue.Queue[dict[str, Any]],
+        generation: int,
     ) -> None:
         """Render visual diff map and trace planned palette/canvas targets without clicking."""
         diff_rgb = build_dry_run_diff_rgb(
@@ -432,6 +449,7 @@ class BotWorker:
                         self._paint_mode, plan.click_delay_ms
                     ),
                     message_queue=message_queue,
+                    generation=generation,
                 )
         except Exception as exc:
             if _is_failsafe_exception(exc):
@@ -452,6 +470,7 @@ class BotWorker:
             end_phase,
             message_queue,
             auto_sync_enabled=bool(settings.get("auto_sync_site_limit", False)),
+            generation=generation,
         )
 
         self.logger.info(
@@ -469,6 +488,7 @@ class BotWorker:
                 "simulated_pixels": total_simulated,
                 "stopped_by_user": stopped_user,
                 "cancelled_by_mouse": cancelled_by_mouse,
+                "generation": generation,
             }
         )
 
@@ -479,6 +499,7 @@ class BotWorker:
         total_planned: int,
         delay_ms: int,
         message_queue: queue.Queue[dict[str, Any]],
+        generation: int,
     ) -> int:
         """Move cursor over a palette swatch and its planned canvas pixels with 0 clicks."""
         px, py = entry.swatch_point
@@ -498,6 +519,7 @@ class BotWorker:
                     f"Dry-Run (0 clicks): tracing {entry.color_name}... "
                     f"({total_simulated}/{total_planned})"
                 ),
+                "generation": generation,
             }
         )
 
@@ -522,6 +544,7 @@ class BotWorker:
                             f"Dry-Run (0 clicks): tracing {entry.color_name}... "
                             f"({total_simulated}/{total_planned})"
                         ),
+                        "generation": generation,
                     }
                 )
 
@@ -554,6 +577,7 @@ class BotWorker:
                 "before_paint",
                 message_queue,
                 auto_sync_enabled=auto_sync_enabled,
+                generation=generation,
             )
             effective_limit = settings.get("pixel_limit")
             manual_override = bool(settings.get("manual_limit_override", False))
@@ -568,6 +592,7 @@ class BotWorker:
                         "after_paint",
                         message_queue,
                         auto_sync_enabled=auto_sync_enabled,
+                        generation=generation,
                     )
                     message_queue.put(
                         {
@@ -576,6 +601,7 @@ class BotWorker:
                             "limit_reached": True,
                             "cancelled_by_mouse": False,
                             "stopped_by_user": False,
+                            "generation": generation,
                         }
                     )
                     return
@@ -614,6 +640,7 @@ class BotWorker:
                     plan=plan,
                     settings=settings,
                     message_queue=message_queue,
+                    generation=generation,
                 )
                 return
 
@@ -640,6 +667,7 @@ class BotWorker:
                     pixel_limit=plan.pixel_limit,
                     delay_ms=plan.click_delay_ms,
                     message_queue=message_queue,
+                    generation=generation,
                 )
 
             limit_reached = total_pixels_painted >= plan.pixel_limit
@@ -664,6 +692,7 @@ class BotWorker:
                 end_phase,
                 message_queue,
                 auto_sync_enabled=auto_sync_enabled,
+                generation=generation,
             )
 
             message_queue.put(
@@ -673,6 +702,7 @@ class BotWorker:
                     "limit_reached": limit_reached,
                     "cancelled_by_mouse": cancelled_by_mouse,
                     "stopped_by_user": stopped_user,
+                    "generation": generation,
                 }
             )
 
@@ -690,6 +720,7 @@ class BotWorker:
                     "stopped",
                     message_queue,
                     auto_sync_enabled=auto_sync_enabled,
+                    generation=generation,
                 )
                 message_queue.put(
                     {
@@ -698,13 +729,16 @@ class BotWorker:
                         "limit_reached": False,
                         "cancelled_by_mouse": True,
                         "stopped_by_user": False,
+                        "generation": generation,
                     }
                 )
             else:
                 if total_pixels_painted > 0:
                     self._flush_checkpoint("error")
                 module_logger.exception("Unhandled error in BotWorker")
-                message_queue.put({"type": "bot_error", "error": str(exc)})
+                message_queue.put(
+                    {"type": "bot_error", "error": str(exc), "generation": generation}
+                )
         finally:
             self._cancel_watchdog()
             if self._generation == generation:
@@ -717,6 +751,7 @@ class BotWorker:
         pixel_limit: int,
         delay_ms: int,
         message_queue: queue.Queue[dict[str, Any]],
+        generation: int,
     ) -> int:
         """Select a palette swatch and click all planned canvas coordinates for one color."""
         px, py = entry.swatch_point
@@ -741,6 +776,7 @@ class BotWorker:
                     f"Painting {entry.color_name}... "
                     f"({total_pixels_painted}/{pixel_limit})"
                 ),
+                "generation": generation,
             }
         )
 
@@ -770,6 +806,7 @@ class BotWorker:
                             f"Painting {entry.color_name}... "
                             f"({total_pixels_painted}/{pixel_limit})"
                         ),
+                        "generation": generation,
                     }
                 )
                 self.logger.bot_progress(

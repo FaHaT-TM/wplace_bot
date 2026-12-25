@@ -737,6 +737,11 @@ class ControlTab:
         if self._validate_pixel_limit_for_start() is None:
             return
 
+        # Supersede any still-running previous bot run immediately so its
+        # late messages (e.g. a delayed bot_complete) cannot clear the
+        # pending state of this new run.
+        self.bot_worker.supersede()
+
         if getattr(self, "_save_timer", None) is not None:
             self.main_window.root.after_cancel(self._save_timer)
             self._save_timer = None
