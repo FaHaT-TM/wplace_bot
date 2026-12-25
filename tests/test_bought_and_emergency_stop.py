@@ -491,6 +491,7 @@ def test_control_tab_stop_button_and_reanalyze_error_recovery(
     tab.bot_worker = types.SimpleNamespace(
         start_bot=lambda q, c, s: start_calls.append(s),
         stop_bot=lambda: stop_calls.__setitem__("bot", stop_calls["bot"] + 1),
+        supersede=lambda: None,
     )
     tab.main_window = types.SimpleNamespace(
         is_running=False,
@@ -589,3 +590,222 @@ def test_gui_log_callback_enqueues_from_worker_thread_instead_of_direct_tk_call(
     thread_name, delivered_msg = ui_log_calls[0]
     assert thread_name == threading.main_thread().name
     assert delivered_msg == "[INFO] background worker log"
+
+
+# ---------------------------------------------------------------------------
+# Stale worker-message filtering (generation tokens)
+# ---------------------------------------------------------------------------
+
+
+def _make_gui_for_stale_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Any, dict[str, list[Any]]]:
+    """Build a minimal PlaceBotGUI with recording mocks for handler tests."""
+    _install_fake_tkinter(monkeypatch)
+    app_mod = importlib.import_module("app")
+    PlaceBotGUI = app_mod.PlaceBotGUI
+
+    calls: dict[str, list[Any]] = {
+        "on_bot_complete": [],
+        "on_bot_error": [],
+        "update_progress": [],
+        "apply_site_counter_reading": [],
+        "enable_start_button": [],
+        "on_analysis_complete": [],
+        "on_analysis_error": [],
+        "on_dry_run_complete": [],
+        "log_message": [],
+        "bot_complete": [],
+        "bot_error": [],
+        "analysis_complete": [],
+        "analysis_error": [],
+    }
+
+    def _record(name: str):
+        def _fn(*args: Any, **kwargs: Any) -> None:
+            calls[name].append((args, kwargs))
+        return _fn
+
+    control_tab = types.SimpleNamespace(
+        on_bot_complete=_record("on_bot_complete"),
+        on_bot_error=_record("on_bot_error"),
+        update_progress=_record("update_progress"),
+        apply_site_counter_reading=_record("apply_site_counter_reading"),
+        enable_start_button=_record("enable_start_button"),
+        on_analysis_complete=_record("on_analysis_complete"),
+        on_analysis_error=_record("on_analysis_error"),
+        on_dry_run_complete=_record("on_dry_run_complete"),
+        log_message=_record("log_message"),
+    )
+    setup_tab = types.SimpleNamespace(
+        on_analysis_complete=_record("on_analysis_complete"),
+        on_analysis_error=_record("on_analysis_error"),
+    )
+    preview_tab = types.SimpleNamespace(
+        update_stats=_record("update_stats"),
+        show_dry_run_report=_record("show_dry_run_report"),
+    )
+    logger = types.SimpleNamespace(
+        bot_complete=_record("bot_complete"),
+        bot_error=_record("bot_error"),
+        analysis_complete=_record("analysis_complete"),
+        analysis_error=_record("analysis_error"),
+    )
+
+    gui = PlaceBotGUI.__new__(PlaceBotGUI)
+    gui.message_queue = queue.Queue()
+    gui.root = types.SimpleNamespace(after=lambda ms, fn: None)
+    gui.control_tab = control_tab
+    gui.setup_tab = setup_tab
+    gui.preview_tab = preview_tab
+    gui.logger = logger
+    gui.bot_worker = types.SimpleNamespace(_generation=7)
+    gui.analysis_worker = types.SimpleNamespace(_generation=3)
+    gui.is_running = True
+    gui.update_status = lambda text, kind="info": None
+    gui.show_preview_tab = lambda: None
+    return gui, calls
+
+
+def test_bot_worker_supersede_bumps_generation_and_signals_stop() -> None:
+    """supersede() must bump the generation token and set the stop event."""
+    from core.bot_worker import BotWorker
+    from core.data_manager import DataManager
+
+    dm = DataManager.__new__(DataManager)
+    worker = BotWorker(dm)
+    worker._generation = 5
+    worker._stop_event.clear()
+    worker.is_running = True
+
+    worker.supersede()
+
+    assert worker._generation == 6
+    assert worker._stop_event.is_set()
+    # A new start_bot will bump again; supersede must not clear is_running.
+    assert worker.is_running is True
+
+
+def test_stale_bot_complete_message_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bot_complete from a superseded run must not restore UI / clear state."""
+    gui, calls = _make_gui_for_stale_messages(monkeypatch)
+    gui.is_running = True
+
+    # generation 6 != current 7 -> stale
+    gui.message_queue.put(
+        {
+            "type": "bot_complete",
+            "total_painted": 42,
+            "limit_reached": False,
+            "cancelled_by_mouse": False,
+            "stopped_by_user": False,
+            "generation": 6,
+        }
+    )
+    gui.process_queue()
+
+    assert calls["on_bot_complete"] == []
+    assert calls["bot_complete"] == []
+    assert gui.is_running is True  # not clobbered by stale completion
+
+
+def test_current_bot_complete_message_is_processed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bot_complete matching the current generation must be handled."""
+    gui, calls = _make_gui_for_stale_messages(monkeypatch)
+    gui.is_running = True
+
+    gui.message_queue.put(
+        {
+            "type": "bot_complete",
+            "total_painted": 42,
+            "limit_reached": True,
+            "cancelled_by_mouse": False,
+            "stopped_by_user": False,
+            "generation": 7,
+        }
+    )
+    gui.process_queue()
+
+    assert len(calls["on_bot_complete"]) == 1
+    assert len(calls["bot_complete"]) == 1
+
+
+def test_stale_bot_error_message_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bot_error from a superseded run must not trigger on_bot_error."""
+    gui, calls = _make_gui_for_stale_messages(monkeypatch)
+
+    gui.message_queue.put(
+        {"type": "bot_error", "error": "boom", "generation": 6}
+    )
+    gui.process_queue()
+
+    assert calls["on_bot_error"] == []
+    assert calls["bot_error"] == []
+
+
+def test_stale_progress_message_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A progress message from a superseded run must not update the progress bar."""
+    gui, calls = _make_gui_for_stale_messages(monkeypatch)
+
+    gui.message_queue.put(
+        {"type": "progress", "progress": 50.0, "status": "old", "generation": 6}
+    )
+    gui.process_queue()
+
+    assert calls["update_progress"] == []
+
+
+def test_stale_site_limit_synced_is_ignored_but_main_thread_sync_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bot-worker site syncs carry a generation (stale ones ignored); main-thread
+    syncs have no generation and are always processed."""
+    gui, calls = _make_gui_for_stale_messages(monkeypatch)
+
+    # Stale bot-worker sync (generation 6 != current 7) -> ignored
+    gui.message_queue.put(
+        {
+            "type": "site_limit_synced",
+            "reading": types.SimpleNamespace(
+                available=10, maximum=5000, source_label="preset"
+            ),
+            "phase": "stopped",
+            "generation": 6,
+        }
+    )
+    # Main-thread sync (no generation) -> processed
+    gui.message_queue.put(
+        {
+            "type": "site_limit_synced",
+            "reading": types.SimpleNamespace(
+                available=20, maximum=5000, source_label="preset"
+            ),
+            "phase": "manual",
+        }
+    )
+    gui.process_queue()
+
+    # Only the main-thread sync reaches apply_site_counter_reading
+    assert len(calls["apply_site_counter_reading"]) == 1
+    _args, kwargs = calls["apply_site_counter_reading"][0]
+    assert kwargs.get("phase") == "manual"
+
+
+def test_stale_analysis_complete_message_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale analysis_complete must not trigger enable_start_button."""
+    gui, calls = _make_gui_for_stale_messages(monkeypatch)
+
+    gui.message_queue.put(
+        {
+            "type": "analysis_complete",
+            "pixel_size": 16,
+            "pixel_count": 100,
+            "colors_found": 63,
+            "generation": 2,  # current analysis generation is 3
+        }
+    )
+    gui.process_queue()
+
+    assert calls["enable_start_button"] == []
+    assert calls["on_analysis_complete"] == []
+    assert calls["analysis_complete"] == []

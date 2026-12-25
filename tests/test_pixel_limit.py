@@ -437,7 +437,8 @@ def test_control_tab_entry_accepts_values_above_1000_up_to_5000_and_rejects_abov
     tab.data_manager = types.SimpleNamespace(has_analysis_data=lambda: True)
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
-        start_bot=lambda q, colors, settings: started_settings.append(settings)
+        start_bot=lambda q, colors, settings: started_settings.append(settings),
+        supersede=lambda: None,
     )
     tab.main_window = types.SimpleNamespace(
         is_running=False,

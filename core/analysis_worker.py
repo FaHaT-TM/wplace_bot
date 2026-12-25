@@ -125,6 +125,7 @@ class AnalysisWorker:
             {
                 "type": "analysis_error",
                 "error": f"Analysis timed out after {MAX_ANALYSIS_SECONDS:.0f}s and was stopped.",
+                "generation": generation,
             }
         )
 
@@ -258,13 +259,16 @@ class AnalysisWorker:
                     "pixel_size": pixel_size,
                     "pixel_count": len(pixel_map),
                     "colors_found": len(color_position_map),
+                    "generation": generation,
                 }
             )
 
         except Exception as exc:
             module_logger.exception("Error during canvas/palette analysis")
             if not self._aborted(generation):
-                message_queue.put({"type": "analysis_error", "error": str(exc)})
+                message_queue.put(
+                    {"type": "analysis_error", "error": str(exc), "generation": generation}
+                )
         finally:
             self._cancel_watchdog()
             if self._generation == generation:

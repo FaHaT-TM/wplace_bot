@@ -529,6 +529,7 @@ def test_control_tab_and_preview_tab_dry_run_ui_workflow(
     tab.bot_worker = types.SimpleNamespace(
         start_bot=lambda q, colors, settings: started_calls.append(settings),
         stop_bot=lambda: None,
+        supersede=lambda: None,
         thread=None,
     )
 

@@ -536,6 +536,9 @@ class PlaceBotGUI:
 
     def _handle_analysis_complete(self, message: dict[str, Any]) -> None:
         """Handle analysis complete message."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.analysis_worker._generation:
+            return  # stale completion from a superseded analysis run
         if self.setup_tab:
             self.setup_tab.on_analysis_complete(message)
         if self.control_tab:
@@ -550,6 +553,9 @@ class PlaceBotGUI:
 
     def _handle_analysis_error(self, message: dict[str, Any]) -> None:
         """Handle analysis error message and reset pending bot state."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.analysis_worker._generation:
+            return  # stale error from a superseded analysis run
         if self.setup_tab:
             self.setup_tab.on_analysis_error(message)
         if self.control_tab:
@@ -559,11 +565,17 @@ class PlaceBotGUI:
 
     def _handle_progress(self, message: dict[str, Any]) -> None:
         """Handle progress message."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.bot_worker._generation:
+            return  # stale progress from a superseded bot run
         if self.control_tab:
             self.control_tab.update_progress(message["progress"], message["status"])
 
     def _handle_bot_complete(self, message: dict[str, Any]) -> None:
         """Handle bot complete message."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.bot_worker._generation:
+            return  # stale completion from a superseded bot run
         total_painted = int(message.get("total_painted", 0))
         limit_reached = bool(message.get("limit_reached", False))
         cancelled_by_mouse = bool(message.get("cancelled_by_mouse", False))
@@ -600,6 +612,9 @@ class PlaceBotGUI:
 
     def _handle_bot_error(self, message: dict[str, Any]) -> None:
         """Handle bot error message."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.bot_worker._generation:
+            return  # stale error from a superseded bot run
         if self.control_tab:
             self.control_tab.on_bot_error(message["error"])
         self.logger.bot_error(message["error"])
@@ -607,6 +622,9 @@ class PlaceBotGUI:
 
     def _handle_dry_run_complete(self, message: dict[str, Any]) -> None:
         """Handle Dry-Run completion message on the Tkinter main thread."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.bot_worker._generation:
+            return  # stale dry-run completion from a superseded bot run
         plan = message["plan"]
         report = str(message["report"])
         diff_image_path = message.get("diff_image_path")
@@ -655,6 +673,9 @@ class PlaceBotGUI:
 
     def _handle_site_limit_synced(self, message: dict[str, Any]) -> None:
         """Handle asynchronous wplace.live pixel counter sync results on main thread."""
+        generation = message.get("generation")
+        if generation is not None and generation != self.bot_worker._generation:
+            return  # stale sync from a superseded bot run
         reading = message.get("reading")
         phase = str(message.get("phase", "manual"))
         if self.control_tab is not None:
