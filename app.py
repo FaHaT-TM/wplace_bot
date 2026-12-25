@@ -9,6 +9,7 @@ import queue
 import subprocess
 import sys
 import tkinter as tk
+import traceback
 from datetime import datetime
 from tkinter import messagebox
 from typing import Any, ClassVar
@@ -688,7 +689,18 @@ class PlaceBotGUI:
                 message = self.message_queue.get_nowait()
                 handler = message_handlers.get(message["type"])
                 if handler:
-                    handler(message)
+                    try:
+                        handler(message)
+                    except Exception:  # noqa: BLE001 - must not kill the drain loop
+                        # Never let a single handler exception kill the drain
+                        # loop: it would stop self.root.after(...) from being
+                        # re-armed and freeze the whole UI (analysis/bot state,
+                        # start button, site counter, etc.) permanently.
+                        self.logger.error(
+                            "Error handling message '%s': %s",
+                            message.get("type"),
+                            traceback.format_exc(),
+                        )
         except queue.Empty:
             pass
 
