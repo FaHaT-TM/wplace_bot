@@ -78,7 +78,7 @@ jobs:
           } elseif ("${{ inputs.release_tag }}" -ne "") {
             "${{ inputs.release_tag }}"
           } else {
-            "v1.0.5"
+            "v1.0.6"
           }
           Write-Host "::notice::Publish step started for tag $tag"
 
@@ -91,6 +91,7 @@ jobs:
           ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
           ### What's New in __TAG__
+          - **Unified Dark Theme Overhaul**: The whole interface now renders one consistent, high-contrast dark theme. The native Windows theme ignored custom colors on buttons, tabs, checkboxes, and sliders, leaving light system surfaces on the dark window and unreadable text. The UI now runs on the `clam` theme with fully dark-configured widgets (buttons, tabs, sliders, scrollbars, text fields) and readable text in every state.
           - **Painting Speed Modes**: Three selectable painting speed modes on the **Bot Control** tab — **Turbo** (instant cursor moves, no click delay), **Balanced** (instant moves with your configured click delay), and **Precise** (smooth cursor movement with a longer click delay for maximum reliability). The selection is persisted to `user_settings.json`.
           - **Faster Pixel Placement & Neverlose-UI Restyle**: Pixel painting no longer pays PyAutoGUI's 100 ms global pause after every click, making placement significantly faster. The whole interface is restyled in a refined dark Neverlose-UI visual language (dark surfaces, blue accent, soft text) across all tabs.
           - **Manual Counter Region Selection**: Two optional drag-to-select counter regions in the **Setup** tab — **Counter Region (Before Painting)** and **Counter Region (After Painting)** — persisted to `user_settings.json` and saved on exit, overriding the built-in preset counter regions per lifecycle mode.
