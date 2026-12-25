@@ -15,7 +15,7 @@ on:
       release_tag:
         description: "Release tag to create or update (e.g. v1.0.4)"
         required: false
-        default: "v1.0.15"
+        default: "v1.0.16"
 
 permissions:
   contents: write
@@ -91,6 +91,7 @@ jobs:
           ## Place Bot __TAG__ — Portable Windows Release & Core Package
 
           ### What's New in __TAG__
+          - **Restart-After-Painting Blocked on Zero Counter Reading Fix**: After a painting run completed, starting a new run could print `Operation canceled by user before painting started.` and paint nothing at all. The pre-painting site-counter sync read 0 available charges and the worker refused to paint — even when a manual pixel limit was set — so the run ended with `bot_complete(total_painted=0)` before painting began, and the pending-start flag was never cleared on a successful start. The abort guard now respects a user-set manual limit (the on-screen counter may be stale or misread) and paints the manual limit anyway, and `_execute_bot_start` clears the pending-start flags immediately after a successful dispatch so the pre-painting cancel message can never be emitted for an already-started run.
           - **Restart-After-Completion Fix**: After painting (or Dry-Run) finished, the bot ran the post-run site-counter sync (screen capture + OCR of the wplace.live counter) *before* reporting `bot_complete` / `dry_run_complete`. If that sync hung (slow capture, OCR, antivirus), the completion message was never delivered, so the UI never restored `is_running = False` and the Start button stayed disabled — the app could not be restarted, and even an app restart hit the same hung sync at the end of the next run. Completion is now enqueued *before* the best-effort site-counter sync in all paths; `site_limit_synced` is a non-critical, generation-guarded UI update that can safely arrive afterward, so a hung sync can never block recovery.
           - **False Mouse-Cancel Fix**: The bot could log `User mouse movement detected - canceling bot` and abort mid-paint even when the user never touched the mouse. `_bot_click`/`_bot_move` recorded the *intended* target as the movement-cancel baseline *before* `moveTo`, so the bot's own cursor move was compared against a target in a different coordinate space (multi-monitor offset, DPI rounding, or a swallowed `moveTo`) and any >10px mismatch was misread as a user move. The baseline is now the *real* cursor position read from `mouse.position()` *after* `moveTo`, so the bot's own movement is never interpreted as a user cancellation.
           - **Post-Cancel Analysis-Hang Fix**: After a cancel, re-running analysis could hang at "Running analysis..." — the analysis worker saved the palette debug image *before* enqueueing `analysis_complete`, so a hung/failing disk write (AV scan, slow/synced volume) blocked the UI from learning analysis succeeded and left the Start button disabled. `analysis_complete` is now enqueued *before* the best-effort debug-image save (wrapped in `try/except`), so a debug-save block can never freeze the UI. Deadline paths now emit `analysis_error` instead of returning silently, and the main-thread handler suppresses a late watchdog `analysis_error` for a generation whose completion was already delivered.
