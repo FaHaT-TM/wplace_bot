@@ -257,7 +257,7 @@ class ControlTab:
         self.pixel_limit_entry = ctk.CTkEntry(
             limit_frame,
             textvariable=self.pixel_limit_var,
-            width=8,
+            width=10,
             fg_color=COLORS["control_fg"],
             border_color=COLORS["border_strong"],
             corner_radius=6,

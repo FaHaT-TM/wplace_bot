@@ -1,6 +1,7 @@
-import pyautogui
-import keyboard
 import time
+
+import keyboard
+import pyautogui
 
 
 def auto_click_positions(positions, offset=(0, 0)):

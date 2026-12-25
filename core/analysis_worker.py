@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -22,6 +23,9 @@ from .screen_capture import (
 )
 
 module_logger = logging.getLogger(__name__)
+
+MAX_ANALYSIS_SECONDS: float = 120.0
+_WATCHDOG_TICK_SECONDS: float = 1.0
 
 
 class AnalysisWorker:
@@ -43,6 +47,11 @@ class AnalysisWorker:
         self.thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self.is_running: bool = False
+        # Monotonic generation token: bumped on every start so a stuck
+        # previous run can be superseded instead of silently blocking the UI.
+        self._generation: int = 0
+        self._started_monotonic: float = 0.0
+        self._watchdog: threading.Timer | None = None
         self.logger = get_logger()
 
     def _resolve_display_bounds(
@@ -57,29 +66,83 @@ class AnalysisWorker:
         return (None, capturer.screen_size())
 
     def start_analysis(self, message_queue: queue.Queue[dict[str, Any]]) -> None:
-        """Start analysis in a separate daemon thread if not already running."""
+        """Start analysis in a separate daemon thread if not already running.
+
+        A previously stuck run (thread still alive) is superseded by a fresh
+        generation token instead of being silently ignored, so the UI can always
+        recover and retry.
+        """
         if self.thread is not None and self.thread.is_alive():
             module_logger.warning(
-                "Analysis thread is already running; ignoring duplicate start."
+                "Analysis thread is still alive; superseding stuck run with a fresh one."
             )
-            return
+            self._stop_event.set()
 
+        self._cancel_watchdog()
+        self._generation += 1
+        generation = self._generation
         self._stop_event.clear()
         self.is_running = True
+        self._started_monotonic = time.monotonic()
         self.thread = threading.Thread(
             target=self._analyze_worker,
-            args=(message_queue,),
+            args=(message_queue, generation),
             daemon=True,
         )
         self.thread.start()
+        self._arm_watchdog(message_queue, generation)
+
+    def _arm_watchdog(
+        self, message_queue: queue.Queue[dict[str, Any]], generation: int
+    ) -> None:
+        """Force-stop analysis if it exceeds MAX_ANALYSIS_SECONDS without finishing."""
+        self._cancel_watchdog()
+        self._watchdog = threading.Timer(
+            MAX_ANALYSIS_SECONDS,
+            self._watchdog_fire,
+            args=(message_queue, generation),
+        )
+        self._watchdog.daemon = True
+        self._watchdog.start()
+
+    def _cancel_watchdog(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
+
+    def _watchdog_fire(
+        self, message_queue: queue.Queue[dict[str, Any]], generation: int
+    ) -> None:
+        """Watchdog callback: abort a run that exceeded the analysis time budget."""
+        if not self.is_running or self._generation != generation:
+            return
+        module_logger.error(
+            "Analysis exceeded %.0fs time budget; forcing stop.", MAX_ANALYSIS_SECONDS
+        )
+        self.is_running = False
+        self._stop_event.set()
+        message_queue.put(
+            {
+                "type": "analysis_error",
+                "error": f"Analysis timed out after {MAX_ANALYSIS_SECONDS:.0f}s and was stopped.",
+            }
+        )
 
     def stop_analysis(self) -> None:
         """Signal the running analysis worker to abort."""
+        self._cancel_watchdog()
         self.is_running = False
         self._stop_event.set()
 
-    def _analyze_worker(self, message_queue: queue.Queue[dict[str, Any]]) -> None:
+    def _aborted(self, generation: int) -> bool:
+        """Return True if the run was stopped or superseded by a newer generation."""
+        return self._stop_event.is_set() or self._generation != generation
+
+    def _analyze_worker(
+        self, message_queue: queue.Queue[dict[str, Any]], generation: int
+    ) -> None:
         """Execute screenshot capture and CV analysis in background thread."""
+        deadline = time.monotonic() + MAX_ANALYSIS_SECONDS
         try:
             if not self.data_manager.has_regions():
                 raise RegionError(
@@ -137,13 +200,13 @@ class AnalysisWorker:
             palette_img_rgb = get_screen(
                 palette_region, capturer=active_capturer
             )
-            if self._stop_event.is_set():
+            if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             canvas_img_rgb = get_screen(
                 canvas_region, capturer=active_capturer
             )
-            if self._stop_event.is_set():
+            if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             canvas_scale = compute_region_scale(canvas_img_rgb.shape, canvas_region)
@@ -151,7 +214,7 @@ class AnalysisWorker:
 
             pixel_size = estimate_pixel_size(canvas_img_bgr)
             self.logger.debug(f"Estimated pixel size: {pixel_size}x{pixel_size}")
-            if self._stop_event.is_set():
+            if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             preview_positions = get_preview_positions_from_estimation(
@@ -159,7 +222,7 @@ class AnalysisWorker:
             )
             pixel_map = build_pixel_map(canvas_img_bgr, pixel_size, preview_positions)
             self.logger.debug(f"Built pixel map with {len(pixel_map)} pixels")
-            if self._stop_event.is_set():
+            if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             color_position_map = detect_palette_colors(
@@ -168,7 +231,7 @@ class AnalysisWorker:
                 self.data_manager.color_palette,
             )
             self.logger.debug(f"Detected {len(color_position_map)} colors in palette")
-            if self._stop_event.is_set():
+            if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             if not color_position_map:
@@ -200,6 +263,9 @@ class AnalysisWorker:
 
         except Exception as exc:
             module_logger.exception("Error during canvas/palette analysis")
-            message_queue.put({"type": "analysis_error", "error": str(exc)})
+            if not self._aborted(generation):
+                message_queue.put({"type": "analysis_error", "error": str(exc)})
         finally:
-            self.is_running = False
+            self._cancel_watchdog()
+            if self._generation == generation:
+                self.is_running = False
