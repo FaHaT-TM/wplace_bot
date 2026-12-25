@@ -17,6 +17,11 @@ from core.config import (
 )
 from core.exceptions import ConfigError
 from core.paint_planner import format_duration
+from core.paint_speed import (
+    PaintingMode,
+    list_painting_modes,
+    resolve_painting_mode,
+)
 from core.site_counter import read_site_pixel_counter
 
 DEBOUNCE_SAVE_MS: int = 500
@@ -43,6 +48,9 @@ class ControlTab:
     reanalyze_var: Any = None
     dry_run_var: Any = None
     auto_sync_var: Any = None
+    paint_mode_var: Any = None
+    paint_mode_combo: Any = None
+    paint_mode_desc_label: Any = None
     _manual_limit_override: bool = False
     _sync_in_progress: bool = False
     _pending_start_after_analysis: bool = False
@@ -87,6 +95,9 @@ class ControlTab:
         self.reanalyze_var = None
         self.dry_run_var = None
         self.auto_sync_var = None
+        self.paint_mode_var = None
+        self.paint_mode_combo = None
+        self.paint_mode_desc_label = None
 
         self._create_ui()
 
@@ -161,7 +172,7 @@ class ControlTab:
         self.session_info_label = ttk.Label(
             session_frame,
             text="Session progress: No saved progress",
-            foreground="gray",
+            foreground="#8A93A6",
         )
         self.session_info_label.pack(side="left")
 
@@ -177,7 +188,7 @@ class ControlTab:
         self.cancel_info = ttk.Label(
             status_frame,
             text="Press Stop, ESC, or move mouse to cancel bot",
-            foreground="blue",
+            foreground="#0EBFFF",
             font=scaled_font,
         )
         self.cancel_info.pack(pady=(5, 0))
@@ -259,7 +270,7 @@ class ControlTab:
         self.site_sync_label = ttk.Label(
             sync_frame,
             text="Site Counter: Checking wplace.live...",
-            foreground="gray",
+            foreground="#8A93A6",
         )
         self.site_sync_label.pack(side="left", padx=(10, 0))
 
@@ -295,8 +306,60 @@ class ControlTab:
         )
         dry_run_cb.pack(side="left", padx=(20, 0))
 
+        self._create_paint_mode_section(bot_settings_frame)
+
         self._update_start_button_state()
         self.refresh_session_status()
+
+    def _create_paint_mode_section(self, parent: Any) -> None:
+        """Create the painting speed mode selector section."""
+        speed_frame = ttk.Frame(parent)
+        speed_frame.pack(fill="x", pady=(10, 0))
+
+        ttk.Label(speed_frame, text="Painting Speed:").pack(side="left")
+
+        saved_mode = str(
+            self.data_manager.user_settings["preferences"].get(
+                "paint_mode", "balanced"
+            )
+        )
+        resolved_mode = resolve_painting_mode(saved_mode)
+        self.paint_mode_var = tk.StringVar(value=resolved_mode.name)
+        self.paint_mode_combo = ttk.Combobox(
+            speed_frame,
+            textvariable=self.paint_mode_var,
+            values=[mode.name for mode in list_painting_modes()],
+            state="readonly",
+            width=14,
+        )
+        self.paint_mode_combo.pack(side="left", padx=(8, 0))
+        self.paint_mode_combo.bind(
+            "<<ComboboxSelected>>", lambda _event: self._on_paint_mode_change()
+        )
+
+        self.paint_mode_desc_label = ttk.Label(
+            speed_frame,
+            text=resolved_mode.description,
+            foreground="#8A93A6",
+        )
+        self.paint_mode_desc_label.pack(side="left", padx=(10, 0))
+
+    def _selected_paint_mode(self) -> PaintingMode:
+        """Resolve the currently selected painting mode from the combobox."""
+        selected_name = (
+            self.paint_mode_var.get() if self.paint_mode_var is not None else ""
+        )
+        for mode in list_painting_modes():
+            if mode.name == selected_name:
+                return mode
+        return resolve_painting_mode("balanced")
+
+    def _on_paint_mode_change(self) -> None:
+        """Update mode description and persist the new selection."""
+        mode = self._selected_paint_mode()
+        if self.paint_mode_desc_label is not None:
+            self.paint_mode_desc_label.config(text=mode.description)
+        self._debounced_save()
 
     def _create_log_frame(self) -> None:
         """Create log frame."""
@@ -349,12 +412,12 @@ class ControlTab:
                         f"Saved session: {summary['painted']} pixels painted "
                         f"({summary['total_grid']} grid cells) — ready to resume"
                     ),
-                    foreground="green",
+                    foreground="#34D399",
                 )
             else:
                 self.session_info_label.config(
                     text="Session progress: No saved progress",
-                    foreground="gray",
+                    foreground="#8A93A6",
                 )
 
     def _update_pixel_limit_from_slider(self, value: str | float) -> None:
@@ -443,7 +506,7 @@ class ControlTab:
         self._sync_in_progress = True
         if self.site_sync_label is not None and phase == "manual":
             self.site_sync_label.config(
-                text="Site Counter: Reading screen...", foreground="gray"
+                text="Site Counter: Reading screen...", foreground="#8A93A6"
             )
 
         def _worker() -> None:
@@ -472,7 +535,7 @@ class ControlTab:
             if self.site_sync_label is not None:
                 self.site_sync_label.config(
                     text="Site Counter: Not detected on screen (using manual limit)",
-                    foreground="gray",
+                    foreground="#8A93A6",
                 )
             if phase == "manual":
                 self.log_message(
@@ -513,7 +576,7 @@ class ControlTab:
                         f"Site Counter: {reading.available} / {reading.maximum} "
                         f"available ({reading.source_label})"
                     ),
-                    foreground="green",
+                    foreground="#34D399",
                 )
             else:
                 self.site_sync_label.config(
@@ -521,7 +584,7 @@ class ControlTab:
                         f"Site Counter: 0 / {reading.maximum} "
                         f"(recharging — {reading.source_label})"
                     ),
-                    foreground="orange",
+                    foreground="#FFA94D",
                 )
 
         self._debounced_save()
@@ -695,6 +758,7 @@ class ControlTab:
             self.dry_run_btn.config(state="disabled")
         if self.stop_btn is not None:
             self.stop_btn.config(state="normal")
+        mode_name = self._selected_paint_mode().name if not dry_run else "Dry-Run"
         if dry_run:
             self.status_label.config(
                 text="Dry-Run: moving cursor without clicking (Stop / ESC / move mouse to cancel)"
@@ -705,10 +769,11 @@ class ControlTab:
             )
         else:
             self.status_label.config(
-                text="Painting... (press Stop or move mouse to cancel)"
+                text=f"Painting ({mode_name} mode)... (press Stop or move mouse to cancel)"
             )
             self.log_message(
-                "Starting painting bot... Press Stop or move mouse to cancel."
+                f"Starting painting bot in {mode_name} mode... "
+                "Press Stop or move mouse to cancel."
             )
 
     def _execute_bot_start(self, *, dry_run: bool = False) -> None:
@@ -731,6 +796,7 @@ class ControlTab:
             "tolerance": self.main_window.setup_tab.tolerance_var.get(),
             "delay": self.main_window.setup_tab.delay_var.get(),
             "dry_run": dry_run,
+            "paint_mode": self._selected_paint_mode().id,
             "auto_sync_site_limit": self.auto_sync_enabled,
             "manual_limit_override": bool(
                 getattr(self, "_manual_limit_override", False)
@@ -901,13 +967,21 @@ class ControlTab:
         self.log_message(f"Bot error: {error_message}")
 
     def _setup_validation_styles(self) -> None:
-        """Setup validation styles for input fields."""
+        """Setup validation styles for input fields (dark theme)."""
         style = ttk.Style()
         style.configure(
-            "Warning.TEntry", fieldbackground="#fff3cd", bordercolor="#ffc107"
+            "Warning.TEntry",
+            fieldbackground="#3A2E00",
+            background="#3A2E00",
+            foreground="#FFD27A",
+            bordercolor="#FFA94D",
         )
         style.configure(
-            "Error.TEntry", fieldbackground="#f8d7da", bordercolor="#dc3545"
+            "Error.TEntry",
+            fieldbackground="#3A1418",
+            background="#3A1418",
+            foreground="#FFB3B3",
+            bordercolor="#FF6B6B",
         )
 
     def enable_start_button(self) -> None:

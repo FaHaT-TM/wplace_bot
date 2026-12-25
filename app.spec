@@ -16,6 +16,7 @@ HIDDEN_IMPORTS = [
     "core.image_io",
     "core.logger",
     "core.paint_planner",
+    "core.paint_speed",
     "core.pixel_mapping",
     "core.screen_capture",
     "core.session_progress",

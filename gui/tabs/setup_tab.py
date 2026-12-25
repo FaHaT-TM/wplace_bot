@@ -89,7 +89,7 @@ Two counter regions are optional (they override the built-in presets):
         displays_frame.pack(fill="x", pady=(0, 5))
         ttk.Label(displays_frame, text="Connected Displays:").pack(side="left")
         self.monitor_status = ttk.Label(
-            displays_frame, text="Detecting...", foreground="gray"
+            displays_frame, text="Detecting...", foreground="#8A93A6"
         )
         self.monitor_status.pack(side="left", padx=(10, 0))
         refresh_btn = ttk.Button(
@@ -106,7 +106,7 @@ Two counter regions are optional (they override the built-in presets):
         canvas_frame.pack(fill="x", pady=5)
         ttk.Label(canvas_frame, text="Canvas Region:").pack(side="left")
         self.canvas_status = ttk.Label(
-            canvas_frame, text="Not selected", foreground="red"
+            canvas_frame, text="Not selected", foreground="#FF6B6B"
         )
         self.canvas_status.pack(side="left", padx=(10, 0))
         canvas_btn = ttk.Button(
@@ -122,7 +122,7 @@ Two counter regions are optional (they override the built-in presets):
         palette_frame.pack(fill="x", pady=5)
         ttk.Label(palette_frame, text="Palette Region:").pack(side="left")
         self.palette_status = ttk.Label(
-            palette_frame, text="Not selected", foreground="red"
+            palette_frame, text="Not selected", foreground="#FF6B6B"
         )
         self.palette_status.pack(side="left", padx=(10, 0))
         palette_btn = ttk.Button(
@@ -141,7 +141,7 @@ Two counter regions are optional (they override the built-in presets):
             side="left"
         )
         self.counter_idle_status = ttk.Label(
-            counter_idle_frame, text="Not selected", foreground="red"
+            counter_idle_frame, text="Not selected", foreground="#FF6B6B"
         )
         self.counter_idle_status.pack(side="left", padx=(10, 0))
         counter_idle_btn = ttk.Button(
@@ -162,7 +162,7 @@ Two counter regions are optional (they override the built-in presets):
             side="left"
         )
         self.counter_paint_status = ttk.Label(
-            counter_paint_frame, text="Not selected", foreground="red"
+            counter_paint_frame, text="Not selected", foreground="#FF6B6B"
         )
         self.counter_paint_status.pack(side="left", padx=(10, 0))
         counter_paint_btn = ttk.Button(
@@ -259,13 +259,13 @@ Two counter regions are optional (they override the built-in presets):
                 noun = "display" if count == 1 else "displays"
                 monitor_label.config(
                     text=f"{count} {noun} detected (Virtual desktop: {vw}x{vh})",
-                    foreground="green" if count > 1 else "blue",
+                    foreground="#34D399" if count > 1 else "blue",
                 )
             else:
                 sw = self.main_window.root.winfo_screenwidth()
                 sh = self.main_window.root.winfo_screenheight()
                 monitor_label.config(
-                    text=f"Primary display ({sw}x{sh})", foreground="blue"
+                    text=f"Primary display ({sw}x{sh})", foreground="#0EBFFF"
                 )
         return monitors
 
@@ -309,13 +309,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.canvas_region = valid_canvas
                 self.canvas_status.config(
                     text=self._format_region_text("Loaded", valid_canvas, monitors),
-                    foreground="blue",
+                    foreground="#0EBFFF",
                 )
             except RegionError:
                 self.data_manager.canvas_region = None
                 self.canvas_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="orange",
+                    foreground="#FFA94D",
                 )
 
         if self.data_manager.palette_region is not None:
@@ -329,13 +329,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.palette_region = valid_palette
                 self.palette_status.config(
                     text=self._format_region_text("Loaded", valid_palette, monitors),
-                    foreground="blue",
+                    foreground="#0EBFFF",
                 )
             except RegionError:
                 self.data_manager.palette_region = None
                 self.palette_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="orange",
+                    foreground="#FFA94D",
                 )
 
         if self.data_manager.counter_idle_region is not None:
@@ -350,13 +350,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.counter_idle_region = valid_idle
                 self.counter_idle_status.config(
                     text=self._format_region_text("Loaded", valid_idle, monitors),
-                    foreground="blue",
+                    foreground="#0EBFFF",
                 )
             except RegionError:
                 self.data_manager.counter_idle_region = None
                 self.counter_idle_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="orange",
+                    foreground="#FFA94D",
                 )
 
         if self.data_manager.counter_paint_region is not None:
@@ -371,13 +371,13 @@ Two counter regions are optional (they override the built-in presets):
                 self.data_manager.counter_paint_region = valid_paint
                 self.counter_paint_status.config(
                     text=self._format_region_text("Loaded", valid_paint, monitors),
-                    foreground="blue",
+                    foreground="#0EBFFF",
                 )
             except RegionError:
                 self.data_manager.counter_paint_region = None
                 self.counter_paint_status.config(
                     text="Saved region is on a disconnected monitor - reselect",
-                    foreground="orange",
+                    foreground="#FFA94D",
                 )
 
         self._check_ready_for_analysis()
@@ -404,7 +404,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_canvas_region(region)
             self.canvas_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="green",
+                foreground="#34D399",
             )
             if len(find_monitors_for_region(region, monitors)) > 1:
                 self.main_window.log_message(
@@ -427,7 +427,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_palette_region(region)
             self.palette_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="green",
+                foreground="#34D399",
             )
             if len(find_monitors_for_region(region, monitors)) > 1:
                 self.main_window.log_message(
@@ -462,7 +462,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_counter_idle_region(region)
             self.counter_idle_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="green",
+                foreground="#34D399",
             )
             self.main_window.log_message(
                 "Counter (before painting) region selected - saved to settings."
@@ -480,7 +480,7 @@ Two counter regions are optional (they override the built-in presets):
             self.data_manager.set_counter_paint_region(region)
             self.counter_paint_status.config(
                 text=self._format_region_text("Selected", region, monitors),
-                foreground="green",
+                foreground="#34D399",
             )
             self.main_window.log_message(
                 "Counter (after painting) region selected - saved to settings."
@@ -537,18 +537,18 @@ Two counter regions are optional (they override the built-in presets):
             tooltip = tk.Toplevel()
             tooltip.wm_overrideredirect(True)
             tooltip.wm_geometry(f"+{event.x_root + 15}+{event.y_root + 10}")
-            tooltip.configure(bg="#2d2d2d")
+            tooltip.configure(bg="#14141C")
 
-            shadow_frame = tk.Frame(tooltip, bg="#1a1a1a", bd=0)
+            shadow_frame = tk.Frame(tooltip, bg="#050507", bd=0)
             shadow_frame.pack(fill="both", expand=True, padx=(2, 0), pady=(2, 0))
 
-            main_frame = tk.Frame(shadow_frame, bg="#2d2d2d", bd=1, relief="solid")
+            main_frame = tk.Frame(shadow_frame, bg="#14141C", bd=1, relief="solid")
             main_frame.pack(fill="both", expand=True, padx=(0, 2), pady=(0, 2))
 
             label = tk.Label(
                 main_frame,
                 text=text,
-                bg="#2d2d2d",
+                bg="#14141C",
                 fg="#ffffff",
                 font=("Segoe UI", 9),
                 padx=8,

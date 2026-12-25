@@ -555,4 +555,4 @@ def test_setup_tab_preserves_secondary_monitor_regions_and_resets_unplugged(
     assert dm.canvas_region == (2100, 150, 500, 400)
     assert "Monitor 2" in tab.canvas_status.text
     assert dm.palette_region is None
-    assert tab.palette_status.fg == "orange"
+    assert tab.palette_status.fg == "#FFA94D"

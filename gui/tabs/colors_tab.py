@@ -181,7 +181,7 @@ class ColorsTab:
         
         # Color name label
         label_text = f"{color['name']} ({'Premium' if color.get('premium', False) else 'Free'})"
-        label_color = "green" if (not color.get('premium', False) or is_bought) else "red"
+        label_color = "#34D399" if (not color.get("premium", False) or is_bought) else "#FF6B6B"
         
         name_label = ttk.Label(color_frame, text=label_text, foreground=label_color)
         name_label.pack(side='left', padx=5)
@@ -230,7 +230,7 @@ class ColorsTab:
         if color_name in self.color_labels:
             label_widget = self.color_labels[color_name]
             label_text = f"{color_name} ({'Premium' if color.get('premium', False) else 'Free'})"
-            label_color = "green" if (not color.get('premium', False) or is_bought) else "red"
+            label_color = "#34D399" if (not color.get("premium", False) or is_bought) else "#FF6B6B"
             label_widget.config(text=label_text, foreground=label_color)
     
     def enable_all_colors(self):
@@ -440,17 +440,17 @@ class ColorsTab:
             tooltip = tk.Toplevel()
             tooltip.wm_overrideredirect(True)
             tooltip.wm_geometry(f"+{event.x_root+15}+{event.y_root+10}")
-            tooltip.configure(bg='#2d2d2d')
+            tooltip.configure(bg='#14141C')
             
             # Add subtle shadow effect with frame
-            shadow_frame = tk.Frame(tooltip, bg='#1a1a1a', bd=0)
+            shadow_frame = tk.Frame(tooltip, bg='#050507', bd=0)
             shadow_frame.pack(fill='both', expand=True, padx=(2, 0), pady=(2, 0))
             
-            main_frame = tk.Frame(shadow_frame, bg='#2d2d2d', bd=1, relief='solid')
+            main_frame = tk.Frame(shadow_frame, bg='#14141C', bd=1, relief='solid')
             main_frame.pack(fill='both', expand=True, padx=(0, 2), pady=(0, 2))
             
             label = tk.Label(main_frame, text=text, 
-                           bg='#2d2d2d', fg='#ffffff',
+                           bg='#14141C', fg='#ffffff',
                            font=('Segoe UI', 9), 
                            padx=8, pady=4)
             label.pack()

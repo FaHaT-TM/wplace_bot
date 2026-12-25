@@ -459,6 +459,7 @@ def test_control_tab_and_preview_tab_dry_run_ui_workflow(
     tab.pixel_limit_entry = DummyWidget()
     tab.reanalyze_var = DummyVar(True)
     tab.dry_run_var = DummyVar(False)
+    tab.paint_mode_var = DummyVar("Balanced")
     tab.start_btn = DummyWidget()
     tab.dry_run_btn = DummyWidget()
     tab.stop_btn = DummyWidget()
