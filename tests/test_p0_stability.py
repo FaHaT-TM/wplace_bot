@@ -314,6 +314,56 @@ def test_analysis_worker_fails_cleanly_on_empty_detected_palette(
     assert "palette" in msg["error"].lower()
 
 
+def test_analysis_worker_completes_even_if_debug_image_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``analysis_complete`` must be enqueued before the best-effort debug-image save.
+
+    A failing (or hung) debug-image save must never block the UI from learning that
+    analysis succeeded and re-enabling the Start button — the post-cancel hang.
+    """
+    monkeypatch.chdir(tmp_path)
+    from core.analysis_worker import AnalysisWorker
+
+    dm = DataManager(
+        colors_file=str(COLORS_JSON_PATH),
+        settings_file=str(tmp_path / "settings.json"),
+    )
+    dm.set_canvas_region((100, 100, 200, 200))
+    dm.set_palette_region((100, 400, 200, 50))
+
+    palette_img = np.full((50, 200, 3), 50, dtype=np.uint8)
+    palette_img[15:35, 35:65] = [237, 28, 36]  # Red swatch
+    canvas_img = np.zeros((200, 200, 3), dtype=np.uint8)
+
+    class SimpleCapturer:
+        def screen_size(self) -> tuple[int, int]:
+            return (1920, 1080)
+
+        def screenshot(self, region: tuple[int, int, int, int]) -> np.ndarray:
+            if region == dm.palette_region:
+                return palette_img.copy()
+            if region == dm.canvas_region:
+                return canvas_img.copy()
+            raise AssertionError(f"Unexpected region: {region}")
+
+    # Force the debug-image save to fail; completion must still be delivered.
+    def _boom(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full / AV locked the file")
+
+    monkeypatch.setattr("core.color_detection.save_palette_debug_image", _boom)
+
+    worker = AnalysisWorker(dm, screen_capturer=SimpleCapturer())
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_analysis(msg_queue)
+    assert worker.thread is not None
+    worker.thread.join(timeout=3.0)
+
+    msg = msg_queue.get_nowait()
+    assert msg["type"] == "analysis_complete"
+    assert msg["colors_found"] == 1
+
+
 def test_bot_worker_fails_cleanly_on_empty_color_position_map(tmp_path: Path) -> None:
     """BotWorker must emit bot_error when color_position_map is empty."""
     from core.bot_worker import BotWorker

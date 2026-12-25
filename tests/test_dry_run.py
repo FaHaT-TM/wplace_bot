@@ -315,20 +315,32 @@ def test_bot_worker_dry_run_stops_immediately_on_user_mouse_move(tmp_path: Path)
     )
 
     class UserInterruptingMouse:
+        """Mouse that yanks the cursor away right after the bot arrives at a pixel.
+
+        ``moveTo`` always reports the target (like real PyAutoGUI). The user yank is a
+        separate post-move event: it must be observed by the cancel check, NOT by the
+        sync that immediately follows ``moveTo`` (which records the bot's own move as
+        the baseline, so the bot's own movement is never misread as a user move).
+        """
+
         def __init__(self) -> None:
             self.pos = types.SimpleNamespace(x=0, y=0)
             self.moves: list[tuple[int, int]] = []
+            self._position_calls_since_second_move = 0
 
         def position(self) -> Any:
+            if self._position_calls_since_second_move == 1:
+                # Second read after the 2nd moveTo = the cancel check. The user yanks
+                # the physical mouse here; the sync (first read) already captured the
+                # bot's own move as the baseline, so this yank is a real cancel.
+                self.pos = types.SimpleNamespace(x=self.pos.x + 80, y=self.pos.y + 80)
+            if len(self.moves) == 2:
+                self._position_calls_since_second_move += 1
             return self.pos
 
         def moveTo(self, x: int, y: int) -> None:
             self.moves.append((x, y))
-            if len(self.moves) == 2:
-                # Simulate user yanking physical mouse away right after first pixel move
-                self.pos = types.SimpleNamespace(x=x + 80, y=y + 80)
-            else:
-                self.pos = types.SimpleNamespace(x=x, y=y)
+            self.pos = types.SimpleNamespace(x=x, y=y)
 
         def click(self, x: int, y: int) -> None:
             raise AssertionError("click must never happen in dry-run")

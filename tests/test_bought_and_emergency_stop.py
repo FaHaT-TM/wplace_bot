@@ -412,6 +412,66 @@ def test_bot_worker_detects_mouse_movement_even_during_click() -> None:
     assert complete["total_painted"] == 1
 
 
+def test_bot_worker_does_not_false_cancel_on_coordinate_space_offset() -> None:
+    """Bot's own moveTo must never trigger a false "User mouse movement detected" cancel.
+
+    A backend that reports ``position()`` in a different coordinate space than the
+    ``moveTo`` target (multi-monitor offset, DPI rounding) used to compare the real
+    position against the *intended* target and cancel. The fix records the real
+    post-move position as the baseline, so the bot's own movement is never misread
+    as a user move.
+    """
+    from core.bot_worker import MOUSE_CANCEL_THRESHOLD_PX, BotWorker
+
+    dm = types.SimpleNamespace(
+        canvas_region=(100, 100, 500, 500),
+        palette_region=(100, 700, 400, 50),
+        color_position_map={(237, 28, 36): (120, 720)},
+        pixel_map={
+            (10, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+            (20, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+            (30, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+    )
+    clicks: list[tuple[int, int]] = []
+    _last = [0, 0]
+    # 15px offset — exceeds the 10px cancel threshold, mimicking a coordinate-space mismatch.
+    offset = MOUSE_CANCEL_THRESHOLD_PX + 5
+
+    class OffsetBackendMouse:
+        """moveTo targets one space; position() reports another (offset by >threshold)."""
+
+        def moveTo(self, x: int, y: int, **kwargs: Any) -> None:
+            _last[0], _last[1] = x, y
+
+        def position(self) -> types.SimpleNamespace:
+            return types.SimpleNamespace(x=_last[0] + offset, y=_last[1] + offset)
+
+        def click(self, x: int, y: int) -> None:
+            clicks.append((x, y))
+
+    worker = BotWorker(
+        dm, mouse_controller=OffsetBackendMouse(), palette_switch_delay=0.0
+    )
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=2.0)
+
+    # No false cancel: the bot's own moveTo must not look like a user movement.
+    assert worker.mouse_moved is False
+    messages = []
+    while not msg_queue.empty():
+        messages.append(msg_queue.get_nowait())
+    complete = next(m for m in messages if m["type"] == "bot_complete")
+    assert complete["cancelled_by_mouse"] is False
+    assert complete["total_painted"] == 3  # all pixels painted, no cancellation
+
+
 def test_bot_worker_handles_failsafe_exception_as_emergency_stop() -> None:
     """PyAutoGUI FailSafeException must stop gracefully with cancelled_by_mouse=True."""
     from core.bot_worker import BotWorker
