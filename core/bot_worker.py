@@ -610,7 +610,11 @@ class BotWorker:
             manual_override = bool(settings.get("manual_limit_override", False))
 
             if pre_reading is not None:
-                if pre_reading.available <= 0 and not is_dry_run:
+                if (
+                    pre_reading.available <= 0
+                    and not is_dry_run
+                    and not manual_override
+                ):
                     self.logger.warning(
                         f"Site pixel counter is 0/{pre_reading.maximum} "
                         f"({pre_reading.source_label}) — waiting for charges."
@@ -640,6 +644,14 @@ class BotWorker:
                         )
                     else:
                         effective_limit = pre_reading.effective_limit()
+                elif manual_override and effective_limit is not None:
+                    # Manual limit explicitly set: honor it even if the on-screen
+                    # site counter reports 0 available (it may be a stale/misread
+                    # reading). Without a manual override we refuse above.
+                    self.logger.warning(
+                        "Site pixel counter reports 0 available, but a manual "
+                        "pixel limit is set — painting the manual limit anyway."
+                    )
 
             monitors, screen_size = self._resolve_display_bounds(dry_run=is_dry_run)
             plan = build_paint_plan(

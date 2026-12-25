@@ -888,6 +888,13 @@ class ControlTab:
         }
         self.bot_worker.start_bot(self.message_queue, enabled_colors, settings)
 
+        # Bot thread is now running — the pending-start flag must not survive
+        # into a later Stop, otherwise a cancelled/errored run after the
+        # start would still print "Operation canceled by user before painting
+        # started." even though painting was actually dispatched.
+        self._pending_start_after_analysis = False
+        self._pending_dry_run_after_analysis = False
+
     def _on_reanalyze_change(self) -> None:
         """Handle reanalyze checkbox change."""
         self._debounced_save()
