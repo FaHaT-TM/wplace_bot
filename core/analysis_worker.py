@@ -139,6 +139,15 @@ class AnalysisWorker:
         """Return True if the run was stopped or superseded by a newer generation."""
         return self._stop_event.is_set() or self._generation != generation
 
+    def _emit_analysis_error(
+        self, message_queue: queue.Queue[dict[str, Any]], generation: int, error: str
+    ) -> None:
+        """Enqueue an ``analysis_error`` for ``generation`` unless already aborted."""
+        if not self._aborted(generation):
+            message_queue.put(
+                {"type": "analysis_error", "error": error, "generation": generation}
+            )
+
     def _analyze_worker(
         self, message_queue: queue.Queue[dict[str, Any]], generation: int
     ) -> None:
@@ -223,7 +232,14 @@ class AnalysisWorker:
             )
             pixel_map = build_pixel_map(canvas_img_bgr, pixel_size, preview_positions)
             self.logger.debug(f"Built pixel map with {len(pixel_map)} pixels")
-            if self._aborted(generation) or time.monotonic() > deadline:
+            if self._aborted(generation):
+                return
+            if time.monotonic() > deadline:
+                self._emit_analysis_error(
+                    message_queue,
+                    generation,
+                    "Analysis timed out after pixel-map build.",
+                )
                 return
 
             color_position_map = detect_palette_colors(
@@ -232,7 +248,14 @@ class AnalysisWorker:
                 self.data_manager.color_palette,
             )
             self.logger.debug(f"Detected {len(color_position_map)} colors in palette")
-            if self._aborted(generation) or time.monotonic() > deadline:
+            if self._aborted(generation):
+                return
+            if time.monotonic() > deadline:
+                self._emit_analysis_error(
+                    message_queue,
+                    generation,
+                    "Analysis timed out during palette detection.",
+                )
                 return
 
             if not color_position_map:
@@ -240,10 +263,6 @@ class AnalysisWorker:
                     "No colors were detected in the selected palette region. "
                     "Please make sure the Wplace color palette is visible and reselect the palette region."
                 )
-
-            save_palette_debug_image(
-                palette_img_rgb, color_position_map, palette_region
-            )
 
             self.data_manager.set_analysis_results(
                 pixel_size,
@@ -253,6 +272,11 @@ class AnalysisWorker:
                 canvas_image_rgb=canvas_img_rgb,
             )
 
+            # Enqueue completion BEFORE the (best-effort, potentially slow) debug
+            # image save. A hung/failing disk write (AV scan, slow/synced volume)
+            # must never block the UI from learning that analysis succeeded and
+            # re-enabling the Start button — otherwise the bot appears stuck in
+            # "Running analysis..." indefinitely after a cancel.
             message_queue.put(
                 {
                     "type": "analysis_complete",
@@ -262,6 +286,13 @@ class AnalysisWorker:
                     "generation": generation,
                 }
             )
+
+            try:
+                save_palette_debug_image(
+                    palette_img_rgb, color_position_map, palette_region
+                )
+            except Exception as exc:  # noqa: BLE001 - best-effort debug image
+                module_logger.warning("Failed to save palette debug image: %s", exc)
 
         except Exception as exc:
             module_logger.exception("Error during canvas/palette analysis")

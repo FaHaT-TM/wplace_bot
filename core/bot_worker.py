@@ -355,14 +355,30 @@ class BotWorker:
 
         return moved
 
+    def _sync_bot_mouse_pos(self, mouse: Any, x: int, y: int) -> None:
+        """Record the ACTUAL cursor position as the movement-cancel baseline.
+
+        Reads ``mouse.position()`` after a move so the cancellation check compares
+        real-vs-real. Recording the *intended* ``(x, y)`` *before* ``moveTo`` made the
+        bot's own movement look like a user move whenever the backend reported the
+        cursor in a different coordinate space (multi-monitor offset, DPI rounding)
+        or a ``moveTo`` call was swallowed — triggering a false
+        "User mouse movement detected - canceling bot" cancel.
+        """
+        try:
+            pos = mouse.position()
+            self.last_bot_mouse_pos = types.SimpleNamespace(x=pos.x, y=pos.y)
+            return
+        except Exception:  # noqa: BLE001 - backend unavailable; fall back to intended
+            self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
+
     def _bot_click(self, x: int, y: int) -> None:
-        """Perform a click and record target coordinates ``(x, y)`` as expected cursor position.
+        """Perform a click and record the real cursor position as the expected baseline.
 
         Uses an explicit ``moveTo`` + ``click`` sequence with ``_pause=False`` so
         PyAutoGUI does not add its default global ``PAUSE`` sleep after every
         call. The cursor movement duration follows the active painting mode.
         """
-        self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
         mouse = self._get_mouse()
 
         move_fn = getattr(mouse, "moveTo", None)
@@ -371,6 +387,13 @@ class BotWorker:
                 move_fn(x, y, duration=self._move_duration_s, _pause=False)
             except TypeError:
                 move_fn(x, y)
+            # moveTo happened: record the REAL cursor position so the bot's own
+            # moveTo is never misread as a user move (coordinate-space mismatch,
+            # DPI rounding, or a swallowed moveTo). See _sync_bot_mouse_pos.
+            self._sync_bot_mouse_pos(mouse, x, y)
+        else:
+            # No moveTo available: record the intended target as the baseline.
+            self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
 
         click_fn = getattr(mouse, "click", None)
         if callable(click_fn):
@@ -388,11 +411,12 @@ class BotWorker:
         if not callable(move_fn):
             return False
 
-        self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
         try:
             move_fn(x, y, duration=self._move_duration_s, _pause=False)
         except TypeError:
             move_fn(x, y)
+        # Record the REAL position after moving (see _sync_bot_mouse_pos).
+        self._sync_bot_mouse_pos(mouse, x, y)
         return True
 
     def _flush_checkpoint(self, status: str) -> None:

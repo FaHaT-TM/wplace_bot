@@ -60,6 +60,11 @@ class PlaceBotGUI:
         self.data_manager = DataManager()
         self.analysis_worker = AnalysisWorker(self.data_manager)
         self.bot_worker = BotWorker(self.data_manager)
+        # Generation of the most recent analysis that reported completion.
+        # Used to suppress a late watchdog ``analysis_error`` for a run whose
+        # ``analysis_complete`` was already delivered (e.g. the analysis worker
+        # got stuck in the best-effort debug-image save after enqueuing it).
+        self._last_completed_analysis_generation: int | None = None
         self.logger = get_logger()
         self.logger.set_gui_callback(self._gui_log_callback)
 
@@ -539,6 +544,7 @@ class PlaceBotGUI:
         generation = message.get("generation")
         if generation is not None and generation != self.analysis_worker._generation:
             return  # stale completion from a superseded analysis run
+        self._last_completed_analysis_generation = generation
         if self.setup_tab:
             self.setup_tab.on_analysis_complete(message)
         if self.control_tab:
@@ -556,6 +562,15 @@ class PlaceBotGUI:
         generation = message.get("generation")
         if generation is not None and generation != self.analysis_worker._generation:
             return  # stale error from a superseded analysis run
+        if (
+            generation is not None
+            and generation == self._last_completed_analysis_generation
+        ):
+            # Completion for this generation was already delivered; a late
+            # watchdog ``analysis_error`` (e.g. the worker got stuck in the
+            # best-effort debug-image save after enqueuing the completion) must
+            # not overwrite the success state / disable the Start button.
+            return
         if self.setup_tab:
             self.setup_tab.on_analysis_error(message)
         if self.control_tab:
