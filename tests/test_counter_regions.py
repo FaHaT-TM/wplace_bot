@@ -350,7 +350,7 @@ def test_setup_tab_selects_and_persists_counter_idle_region(
 
     assert dm.counter_idle_region == (845, 1000, 80, 15)
     assert "Selected" in tab.counter_idle_status.text
-    assert tab.counter_idle_status.fg == "#34D399"
+    assert tab.counter_idle_status.fg == "#3ECF8E"
     assert any("before painting" in msg for msg in log_messages)
 
 
@@ -365,7 +365,7 @@ def test_setup_tab_selects_and_persists_counter_paint_region(
 
     assert dm.counter_paint_region == (1405, 985, 70, 15)
     assert "Selected" in tab.counter_paint_status.text
-    assert tab.counter_paint_status.fg == "#34D399"
+    assert tab.counter_paint_status.fg == "#3ECF8E"
     assert any("after painting" in msg for msg in log_messages)
 
 

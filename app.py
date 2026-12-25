@@ -105,9 +105,12 @@ class PlaceBotGUI:
     def _setup_styling(self) -> None:
         """Setup modern dark UI styling in the Neverlose-UI visual language.
 
-        Palette (from Mana42138/Neverlose-UI):
-            background #09090D, sections #001428 / #001D3A, element #3D85E0,
-            glow #0EBFFF, white text.
+        Palette tokens (from Fdiue/neverlose-last design contract and
+        Mana42138/Neverlose-UI):
+            canvas #090B12, shell #0D0F16, sidebar #12151E, toolbar #0B0D14,
+            card #11131B, control #181B25, selected #272B36, border #20232E,
+            text #D9DBE2, text-muted #9296A2, accent #4E83FF,
+            accent-bright #66A4FF, style-chip #73D6D2.
         """
         style = ttk.Style()
 
@@ -124,22 +127,26 @@ class PlaceBotGUI:
         title_font = ("Segoe UI", base_title_size, "bold")
         body_font = ("Segoe UI", base_body_size)
 
-        # Neverlose-UI dark palette
+        # Neverlose-UI dark token palette
         colors = {
-            "bg": "#09090D",
-            "surface": "#001428",
-            "surface_alt": "#001D3A",
-            "element": "#3D85E0",
-            "element_hover": "#4A95E8",
-            "element_pressed": "#2E6FB5",
-            "glow": "#0EBFFF",
-            "text": "#FFFFFF",
-            "text_muted": "#8A93A6",
-            "border": "#1B2333",
-            "success": "#34D399",
-            "error": "#FF6B6B",
-            "warning": "#FFA94D",
-            "info": "#0EBFFF",
+            "bg": "#090B12",
+            "surface": "#0D0F16",
+            "surface_alt": "#12151E",
+            "card": "#11131B",
+            "control": "#181B25",
+            "selected": "#272B36",
+            "border": "#20232E",
+            "element": "#4E83FF",
+            "element_hover": "#66A4FF",
+            "element_pressed": "#3A66CC",
+            "glow": "#73D6D2",
+            "text": "#D9DBE2",
+            "text_muted": "#9296A2",
+            "text_faint": "#5E6370",
+            "success": "#3ECF8E",
+            "error": "#F26D6D",
+            "warning": "#F0A84F",
+            "info": "#66A4FF",
         }
 
         style.configure("Title.TLabel", font=title_font, foreground=colors["text"])
@@ -225,8 +232,8 @@ class PlaceBotGUI:
         style.configure(
             "TCombobox",
             font=body_font,
-            fieldbackground=colors["surface_alt"],
-            background=colors["surface_alt"],
+            fieldbackground=colors["control"],
+            background=colors["control"],
             foreground=colors["text"],
             arrowcolor=colors["glow"],
             bordercolor=colors["border"],
@@ -234,43 +241,43 @@ class PlaceBotGUI:
         style.configure(
             "TEntry",
             font=body_font,
-            fieldbackground=colors["surface_alt"],
+            fieldbackground=colors["control"],
             foreground=colors["text"],
             bordercolor=colors["border"],
         )
         style.configure(
             "TSpinbox",
             font=body_font,
-            fieldbackground=colors["surface_alt"],
+            fieldbackground=colors["control"],
             foreground=colors["text"],
-            background=colors["surface_alt"],
+            background=colors["control"],
             arrowcolor=colors["glow"],
         )
         style.configure(
             "TProgressbar",
             background=colors["element"],
-            troughcolor=colors["surface_alt"],
+            troughcolor=colors["control"],
             bordercolor=colors["border"],
         )
 
         style.map(
             "TCombobox",
-            fieldbackground=[("readonly", colors["surface_alt"]), ("focus", colors["surface_alt"])],
+            fieldbackground=[("readonly", colors["control"]), ("focus", colors["control"])],
             foreground=[("readonly", colors["text"]), ("focus", colors["text"])],
             selectbackground=[("readonly", colors["element"])],
             selectforeground=[("readonly", colors["text"])],
         )
-        style.map("TEntry", fieldbackground=[("focus", colors["surface_alt"])])
-        style.map("TCheckbutton", background=[("active", colors["surface_alt"])])
-        style.map("TRadiobutton", background=[("active", colors["surface_alt"])])
+        style.map("TEntry", fieldbackground=[("focus", colors["control"])])
+        style.map("TCheckbutton", background=[("active", colors["control"])])
+        style.map("TRadiobutton", background=[("active", colors["control"])])
 
         self.root.option_add("*TCombobox*Listbox.font", body_font)
-        self.root.option_add("*TCombobox*Listbox.background", colors["surface_alt"])
+        self.root.option_add("*TCombobox*Listbox.background", colors["surface"])
         self.root.option_add("*TCombobox*Listbox.foreground", colors["text"])
         self.root.option_add("*TCombobox*Listbox.selectbackground", colors["element"])
         self.root.option_add("*TCombobox*Listbox.selectforeground", colors["text"])
         self.root.option_add("*Text.font", body_font)
-        self.root.option_add("*Text.background", colors["surface"])
+        self.root.option_add("*Text.background", colors["card"])
         self.root.option_add("*Text.foreground", colors["text"])
         self.root.option_add("*Text.insertBackground", colors["text"])
 

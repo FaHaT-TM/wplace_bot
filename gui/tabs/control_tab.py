@@ -172,7 +172,7 @@ class ControlTab:
         self.session_info_label = ttk.Label(
             session_frame,
             text="Session progress: No saved progress",
-            foreground="#8A93A6",
+            foreground="#9296A2",
         )
         self.session_info_label.pack(side="left")
 
@@ -188,7 +188,7 @@ class ControlTab:
         self.cancel_info = ttk.Label(
             status_frame,
             text="Press Stop, ESC, or move mouse to cancel bot",
-            foreground="#0EBFFF",
+            foreground="#66A4FF",
             font=scaled_font,
         )
         self.cancel_info.pack(pady=(5, 0))
@@ -270,7 +270,7 @@ class ControlTab:
         self.site_sync_label = ttk.Label(
             sync_frame,
             text="Site Counter: Checking wplace.live...",
-            foreground="#8A93A6",
+            foreground="#9296A2",
         )
         self.site_sync_label.pack(side="left", padx=(10, 0))
 
@@ -340,7 +340,7 @@ class ControlTab:
         self.paint_mode_desc_label = ttk.Label(
             speed_frame,
             text=resolved_mode.description,
-            foreground="#8A93A6",
+            foreground="#9296A2",
         )
         self.paint_mode_desc_label.pack(side="left", padx=(10, 0))
 
@@ -412,12 +412,12 @@ class ControlTab:
                         f"Saved session: {summary['painted']} pixels painted "
                         f"({summary['total_grid']} grid cells) — ready to resume"
                     ),
-                    foreground="#34D399",
+                    foreground="#3ECF8E",
                 )
             else:
                 self.session_info_label.config(
                     text="Session progress: No saved progress",
-                    foreground="#8A93A6",
+                    foreground="#9296A2",
                 )
 
     def _update_pixel_limit_from_slider(self, value: str | float) -> None:
@@ -506,7 +506,7 @@ class ControlTab:
         self._sync_in_progress = True
         if self.site_sync_label is not None and phase == "manual":
             self.site_sync_label.config(
-                text="Site Counter: Reading screen...", foreground="#8A93A6"
+                text="Site Counter: Reading screen...", foreground="#9296A2"
             )
 
         def _worker() -> None:
@@ -535,7 +535,7 @@ class ControlTab:
             if self.site_sync_label is not None:
                 self.site_sync_label.config(
                     text="Site Counter: Not detected on screen (using manual limit)",
-                    foreground="#8A93A6",
+                    foreground="#9296A2",
                 )
             if phase == "manual":
                 self.log_message(
@@ -576,7 +576,7 @@ class ControlTab:
                         f"Site Counter: {reading.available} / {reading.maximum} "
                         f"available ({reading.source_label})"
                     ),
-                    foreground="#34D399",
+                    foreground="#3ECF8E",
                 )
             else:
                 self.site_sync_label.config(
@@ -584,7 +584,7 @@ class ControlTab:
                         f"Site Counter: 0 / {reading.maximum} "
                         f"(recharging — {reading.source_label})"
                     ),
-                    foreground="#FFA94D",
+                    foreground="#F0A84F",
                 )
 
         self._debounced_save()
@@ -967,21 +967,21 @@ class ControlTab:
         self.log_message(f"Bot error: {error_message}")
 
     def _setup_validation_styles(self) -> None:
-        """Setup validation styles for input fields (dark theme)."""
+        """Setup validation styles for input fields (Neverlose-UI dark tokens)."""
         style = ttk.Style()
         style.configure(
             "Warning.TEntry",
-            fieldbackground="#3A2E00",
-            background="#3A2E00",
-            foreground="#FFD27A",
-            bordercolor="#FFA94D",
+            fieldbackground="#2A2410",
+            background="#2A2410",
+            foreground="#E8C87A",
+            bordercolor="#F0A84F",
         )
         style.configure(
             "Error.TEntry",
-            fieldbackground="#3A1418",
-            background="#3A1418",
-            foreground="#FFB3B3",
-            bordercolor="#FF6B6B",
+            fieldbackground="#2A1418",
+            background="#2A1418",
+            foreground="#F0B0B0",
+            bordercolor="#F26D6D",
         )
 
     def enable_start_button(self) -> None:

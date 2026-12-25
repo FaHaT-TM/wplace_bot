@@ -84,7 +84,7 @@ class PreviewTab:
         legend_label = ttk.Label(
             img_select_frame,
             text="Green = planned | Orange = deferred by limit | Gray = unchanged",
-            foreground="#8A93A6",
+            foreground="#9296A2",
         )
         legend_label.pack(side="right", padx=5)
 
