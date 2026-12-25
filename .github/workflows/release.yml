@@ -117,9 +117,19 @@ jobs:
           }
 
           if ($null -eq $release) {
+            # Resolve the tag to its commit SHA: the Releases API rejects tag
+            # names as target_commitish, and for annotated tag pushes the raw
+            # event SHA may be the tag object SHA rather than a commit.
+            $targetSha = $null
+            try {
+              $commit_info = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/commits/$tag" -Headers $headers
+              $targetSha = $commit_info.sha
+            } catch {
+              $targetSha = "${{ github.sha }}"
+            }
             $body = @{
               tag_name = $tag
-              target_commitish = $tag
+              target_commitish = $targetSha
               name = "Place Bot $tag"
               body = $notes
               draft = $false
