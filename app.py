@@ -103,7 +103,15 @@ class PlaceBotGUI:
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
     def _setup_styling(self) -> None:
-        """Setup modern UI styling."""
+        """Setup modern dark UI styling in the Neverlose-UI visual language.
+
+        Palette tokens (from Fdiue/neverlose-last design contract and
+        Mana42138/Neverlose-UI):
+            canvas #090B12, shell #0D0F16, sidebar #12151E, toolbar #0B0D14,
+            card #11131B, control #181B25, selected #272B36, border #20232E,
+            text #D9DBE2, text-muted #9296A2, accent #4E83FF,
+            accent-bright #66A4FF, style-chip #73D6D2.
+        """
         style = ttk.Style()
 
         for theme_name in ("vista", "clam", "default"):
@@ -119,16 +127,26 @@ class PlaceBotGUI:
         title_font = ("Segoe UI", base_title_size, "bold")
         body_font = ("Segoe UI", base_body_size)
 
+        # Neverlose-UI dark token palette
         colors = {
-            "primary": "#0078d4",
-            "success": "#107c10",
-            "error": "#d13438",
-            "warning": "#ff8c00",
-            "info": "#0078d4",
-            "text": "#323130",
-            "bg": "#faf9f8",
-            "hover": "#f3f2f1",
-            "border": "#c8c6c4",
+            "bg": "#090B12",
+            "surface": "#0D0F16",
+            "surface_alt": "#12151E",
+            "card": "#11131B",
+            "control": "#181B25",
+            "selected": "#272B36",
+            "border": "#20232E",
+            "element": "#4E83FF",
+            "element_hover": "#66A4FF",
+            "element_pressed": "#3A66CC",
+            "glow": "#73D6D2",
+            "text": "#D9DBE2",
+            "text_muted": "#9296A2",
+            "text_faint": "#5E6370",
+            "success": "#3ECF8E",
+            "error": "#F26D6D",
+            "warning": "#F0A84F",
+            "info": "#66A4FF",
         }
 
         style.configure("Title.TLabel", font=title_font, foreground=colors["text"])
@@ -149,42 +167,119 @@ class PlaceBotGUI:
         )
         style.configure("Info.TLabel", foreground=colors["info"], font=body_font)
 
-        style.configure("TButton", font=body_font, padding=(12, 6))
+        style.configure(
+            "TButton",
+            font=body_font,
+            padding=(12, 6),
+            background=colors["element"],
+            foreground=colors["text"],
+            bordercolor=colors["border"],
+            focuscolor=colors["element"],
+        )
         style.map(
             "TButton",
-            background=[("active", "#f3f2f1"), ("pressed", "#e1dfdd")],
-            foreground=[("active", colors["text"]), ("pressed", colors["text"])],
-            bordercolor=[("active", "#c8c6c4"), ("pressed", "#a19f9d")],
+            background=[
+                ("active", colors["element_hover"]),
+                ("pressed", colors["element_pressed"]),
+                ("disabled", "#2A2F3A"),
+            ],
+            foreground=[
+                ("active", colors["text"]),
+                ("pressed", colors["text"]),
+                ("disabled", colors["text_muted"]),
+            ],
+            bordercolor=[("active", colors["element"]), ("pressed", colors["border"])],
             relief=[("pressed", "sunken")],
         )
 
         style.configure("TNotebook", background=colors["bg"])
-        style.configure("TNotebook.Tab", font=body_font, padding=(12, 8))
+        style.configure(
+            "TNotebook.Tab",
+            font=body_font,
+            padding=(14, 8),
+            background=colors["surface"],
+            foreground=colors["text_muted"],
+        )
         style.map(
             "TNotebook.Tab",
-            background=[("selected", colors["bg"]), ("active", "#f3f2f1")],
-            foreground=[("selected", colors["text"]), ("active", colors["text"])],
+            background=[
+                ("selected", colors["element"]),
+                ("active", colors["surface_alt"]),
+            ],
+            foreground=[
+                ("selected", colors["text"]),
+                ("active", colors["text"]),
+            ],
         )
 
-        style.configure("TLabelframe", font=body_font)
-        style.configure("TLabelframe.Label", font=(body_font[0], body_font[1], "bold"))
+        style.configure(
+            "TLabelframe",
+            font=body_font,
+            background=colors["surface"],
+            bordercolor=colors["border"],
+            focuscolor=colors["surface"],
+        )
+        style.configure(
+            "TLabelframe.Label",
+            font=(body_font[0], body_font[1], "bold"),
+            foreground=colors["glow"],
+            background=colors["surface"],
+        )
 
-        style.configure("TLabel", font=body_font)
-        style.configure("TCheckbutton", font=body_font)
-        style.configure("TRadiobutton", font=body_font)
-        style.configure("TCombobox", font=body_font)
-        style.configure("TEntry", font=body_font)
+        style.configure("TLabel", font=body_font, foreground=colors["text"])
+        style.configure("TCheckbutton", font=body_font, foreground=colors["text"])
+        style.configure("TRadiobutton", font=body_font, foreground=colors["text"])
+        style.configure(
+            "TCombobox",
+            font=body_font,
+            fieldbackground=colors["control"],
+            background=colors["control"],
+            foreground=colors["text"],
+            arrowcolor=colors["glow"],
+            bordercolor=colors["border"],
+        )
+        style.configure(
+            "TEntry",
+            font=body_font,
+            fieldbackground=colors["control"],
+            foreground=colors["text"],
+            bordercolor=colors["border"],
+        )
+        style.configure(
+            "TSpinbox",
+            font=body_font,
+            fieldbackground=colors["control"],
+            foreground=colors["text"],
+            background=colors["control"],
+            arrowcolor=colors["glow"],
+        )
+        style.configure(
+            "TProgressbar",
+            background=colors["element"],
+            troughcolor=colors["control"],
+            bordercolor=colors["border"],
+        )
 
-        style.map("TCheckbutton", background=[("active", "#f3f2f1")])
-        style.map("TRadiobutton", background=[("active", "#f3f2f1")])
         style.map(
             "TCombobox",
-            fieldbackground=[("readonly", "white"), ("focus", "#f3f2f1")],
+            fieldbackground=[("readonly", colors["control"]), ("focus", colors["control"])],
+            foreground=[("readonly", colors["text"]), ("focus", colors["text"])],
+            selectbackground=[("readonly", colors["element"])],
+            selectforeground=[("readonly", colors["text"])],
         )
-        style.map("TEntry", fieldbackground=[("focus", "#f3f2f1")])
+        style.map("TEntry", fieldbackground=[("focus", colors["control"])])
+        style.map("TCheckbutton", background=[("active", colors["control"])])
+        style.map("TRadiobutton", background=[("active", colors["control"])])
 
         self.root.option_add("*TCombobox*Listbox.font", body_font)
+        self.root.option_add("*TCombobox*Listbox.background", colors["surface"])
+        self.root.option_add("*TCombobox*Listbox.foreground", colors["text"])
+        self.root.option_add("*TCombobox*Listbox.selectbackground", colors["element"])
+        self.root.option_add("*TCombobox*Listbox.selectforeground", colors["text"])
         self.root.option_add("*Text.font", body_font)
+        self.root.option_add("*Text.background", colors["card"])
+        self.root.option_add("*Text.foreground", colors["text"])
+        self.root.option_add("*Text.insertBackground", colors["text"])
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Setup keyboard shortcuts including Ctrl+S and ESC Emergency Stop."""
@@ -452,6 +547,10 @@ class PlaceBotGUI:
             self.data_manager.update_preference(
                 "reanalyze_before_start", self.control_tab.reanalyze_var.get()
             )
+            if self.control_tab.paint_mode_var is not None:
+                self.data_manager.update_preference(
+                    "paint_mode", self.control_tab.paint_mode_var.get()
+                )
 
         self.data_manager.update_preference("font_scale", self.font_scale)
 

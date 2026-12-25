@@ -20,6 +20,13 @@ from .paint_planner import (
     format_duration,
     format_paint_plan_report,
 )
+from .paint_speed import (
+    DEFAULT_PAINT_MODE_ID,
+    PaintingMode,
+    apply_painting_mode,
+    get_effective_click_delay_ms,
+    resolve_painting_mode,
+)
 from .screen_capture import MonitorInfo, detect_monitors
 from .session_progress import CHECKPOINT_INTERVAL_PIXELS
 from .site_counter import SiteCounterReading, read_site_pixel_counter
@@ -80,6 +87,10 @@ class BotWorker:
         self.logger = get_logger()
         self.last_bot_mouse_pos: MousePoint | None = None
         self.mouse_moved: bool = False
+        self._paint_mode: PaintingMode = resolve_painting_mode(
+            DEFAULT_PAINT_MODE_ID
+        )
+        self._move_duration_s: float = self._paint_mode.move_duration_s
 
     def _sync_site_counter(
         self,
@@ -119,8 +130,27 @@ class BotWorker:
         if self._mouse_controller is None:
             import pyautogui
 
-            self._mouse_controller = pyautogui
+            backend: Any = pyautogui
+            self._mouse_controller = backend
         return self._mouse_controller
+
+    def _apply_paint_mode_to_backend(self) -> None:
+        """Apply the active painting mode to the mouse backend globals."""
+        try:
+            mouse = self._mouse_controller if self._custom_mouse_injected else self._get_mouse()
+        except (ImportError, KeyError, OSError, RuntimeError):
+            module_logger.debug(
+                "No mouse backend available; skipping painting mode backend tuning."
+            )
+            return
+        try:
+            apply_painting_mode(mouse, self._paint_mode)
+        except Exception:
+            module_logger.debug(
+                "Painting mode %s could not be applied to mouse backend.",
+                self._paint_mode.id,
+                exc_info=True,
+            )
 
     def _try_get_mouse_for_dry_run(self) -> Any | None:
         """Return mouse controller for Dry-Run cursor tracing if a display is available."""
@@ -183,6 +213,12 @@ class BotWorker:
             return
 
         is_dry_run = bool(settings.get("dry_run", False))
+        self._paint_mode = resolve_painting_mode(
+            settings.get("paint_mode", DEFAULT_PAINT_MODE_ID)
+        )
+        self._move_duration_s = self._paint_mode.move_duration_s
+        self._apply_paint_mode_to_backend()
+
         self._stop_event.clear()
         self.is_running = True
         self.stopped_by_user = False
@@ -234,9 +270,28 @@ class BotWorker:
         return moved
 
     def _bot_click(self, x: int, y: int) -> None:
-        """Perform a click and record target coordinates ``(x, y)`` as expected cursor position."""
+        """Perform a click and record target coordinates ``(x, y)`` as expected cursor position.
+
+        Uses an explicit ``moveTo`` + ``click`` sequence with ``_pause=False`` so
+        PyAutoGUI does not add its default global ``PAUSE`` sleep after every
+        call. The cursor movement duration follows the active painting mode.
+        """
         self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
-        self._get_mouse().click(x, y)
+        mouse = self._get_mouse()
+
+        move_fn = getattr(mouse, "moveTo", None)
+        if callable(move_fn):
+            try:
+                move_fn(x, y, duration=self._move_duration_s, _pause=False)
+            except TypeError:
+                move_fn(x, y)
+
+        click_fn = getattr(mouse, "click", None)
+        if callable(click_fn):
+            try:
+                click_fn(_pause=False)
+            except TypeError:
+                click_fn(x, y)
 
     def _bot_move(self, x: int, y: int) -> bool:
         """Move cursor to ``(x, y)`` WITHOUT clicking; return ``True`` if cursor was moved."""
@@ -249,7 +304,7 @@ class BotWorker:
 
         self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
         try:
-            move_fn(x, y, _pause=False)
+            move_fn(x, y, duration=self._move_duration_s, _pause=False)
         except TypeError:
             move_fn(x, y)
         return True
@@ -303,7 +358,9 @@ class BotWorker:
                     entry=entry,
                     total_simulated=total_simulated,
                     total_planned=max(1, plan.total_planned_pixels),
-                    delay_ms=plan.click_delay_ms,
+                    delay_ms=get_effective_click_delay_ms(
+                        self._paint_mode, plan.click_delay_ms
+                    ),
                     message_queue=message_queue,
                 )
         except Exception as exc:
@@ -486,6 +543,11 @@ class BotWorker:
                 return
 
             self.logger.bot_start(plan.pixel_limit)
+            self.logger.info(
+                f"Painting mode: {self._paint_mode.name} "
+                f"(move duration {self._move_duration_s:.2f}s, "
+                f"click delay {get_effective_click_delay_ms(self._paint_mode, plan.click_delay_ms)}ms)"
+            )
 
             for entry in plan.color_entries:
                 if entry.planned_count <= 0:
@@ -588,6 +650,10 @@ class BotWorker:
         if self._should_stop() or self._check_mouse_movement():
             return total_pixels_painted
 
+        effective_delay_ms = get_effective_click_delay_ms(
+            self._paint_mode, delay_ms
+        )
+
         progress = (total_pixels_painted / pixel_limit) * 100
         message_queue.put(
             {
@@ -637,7 +703,9 @@ class BotWorker:
             if self._check_mouse_movement():
                 break
 
-            if delay_ms > 0 and self._sleep_interruptibly(delay_ms / 1000.0):
+            if effective_delay_ms > 0 and self._sleep_interruptibly(
+                effective_delay_ms / 1000.0
+            ):
                 break
 
         return total_pixels_painted
