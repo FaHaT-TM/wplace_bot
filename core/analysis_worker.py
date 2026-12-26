@@ -21,6 +21,7 @@ from .screen_capture import (
     get_screen,
     validate_region,
 )
+from .session_progress import clear_session_progress
 
 module_logger = logging.getLogger(__name__)
 
@@ -272,11 +273,12 @@ class AnalysisWorker:
                 canvas_image_rgb=canvas_img_rgb,
             )
 
-            # Enqueue completion BEFORE the (best-effort, potentially slow) debug
-            # image save. A hung/failing disk write (AV scan, slow/synced volume)
-            # must never block the UI from learning that analysis succeeded and
-            # re-enabling the Start button — otherwise the bot appears stuck in
-            # "Running analysis..." indefinitely after a cancel.
+            # Enqueue completion BEFORE any best-effort, potentially slow disk
+            # work (on-disk progress clear + debug-image save). A hung disk
+            # delete/write (AV scan, slow/synced volume) must never block the UI
+            # from learning that analysis succeeded and re-enabling the Start
+            # button — otherwise the bot appears stuck in "Running analysis..."
+            # indefinitely after a cancel, and the pending start never fires.
             message_queue.put(
                 {
                     "type": "analysis_complete",
@@ -286,6 +288,12 @@ class AnalysisWorker:
                     "generation": generation,
                 }
             )
+
+            # Best-effort on-disk progress clear AFTER completion is delivered.
+            try:
+                clear_session_progress(self.data_manager.progress_file)
+            except Exception as exc:  # noqa: BLE001 - best-effort disk clear
+                module_logger.warning("Failed to clear stale session progress: %s", exc)
 
             try:
                 save_palette_debug_image(

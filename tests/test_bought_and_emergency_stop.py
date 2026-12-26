@@ -1149,3 +1149,59 @@ def test_execute_bot_start_resets_pending_start_flags_after_start(
     assert started_settings, "bot start must have been dispatched"
     assert tab._pending_start_after_analysis is False
     assert tab._pending_dry_run_after_analysis is False
+
+
+def test_bot_complete_enqueued_before_checkpoint_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``bot_complete`` must be enqueued BEFORE the checkpoint disk flush.
+
+    A hung/failing ``save_progress_checkpoint`` fsync (AV scan, slow/synced
+    volume) must never block the UI from learning the run finished and
+    re-enabling the Start button — otherwise painting reaches the limit but
+    ``bot_complete`` is never delivered, the Start button stays disabled, and
+    the next run cannot start (the persisting cannot-relaunch issue).
+    """
+    from core.bot_worker import BotWorker
+
+    dm = types.SimpleNamespace(
+        canvas_region=(100, 100, 500, 500),
+        palette_region=(100, 700, 400, 50),
+        color_position_map={(237, 28, 36): (120, 720)},
+        pixel_map={
+            (10, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+    )
+    pos = types.SimpleNamespace(x=0, y=0)
+
+    class StubMouse:
+        def position(self) -> types.SimpleNamespace:
+            return pos
+
+        def click(self, x: int, y: int) -> None:
+            pos.x, pos.y = x, y
+
+    worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
+
+    # Simulate a hung/failing checkpoint flush; completion must still be delivered.
+    def _hanging_flush(status: str) -> None:
+        raise OSError("disk hung / AV locked the progress file")
+
+    monkeypatch.setattr(worker, "_flush_checkpoint", _hanging_flush)
+    # The pre-painting "before_paint" sync returns None so painting can proceed.
+    monkeypatch.setattr(worker, "_sync_site_counter", lambda *a, **kw: None)
+
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": False},
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=3.0)
+
+    message_types = []
+    while not msg_queue.empty():
+        message_types.append(msg_queue.get_nowait()["type"])
+    # bot_complete must be delivered even though the checkpoint flush raised.
+    assert "bot_complete" in message_types
