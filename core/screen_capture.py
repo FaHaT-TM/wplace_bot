@@ -31,6 +31,12 @@ _CAPTURE_LOCK = threading.Lock()
 
 MIN_REGION_DIMENSION: int = 10
 XRANDR_TIMEOUT_SECONDS: float = 1.0
+# Bound every screen capture so a stuck/uninterruptible grab (e.g. a blocked
+# ImageGrab.grab on a locked/DRM display) cannot hold ``_CAPTURE_LOCK`` forever.
+# If a capture exceeds this budget it is abandoned, the lock is released, and a
+# CaptureError is raised so analysis fails fast and can be retried instead of
+# hanging the whole app (and blocking every later analysis/Start).
+CAPTURE_TIMEOUT_SECONDS: float = 30.0
 
 # Windows User32 system metric constants for virtual screen
 SM_XVIRTUALSCREEN: int = 76
@@ -455,6 +461,37 @@ def format_monitor_summary(
     return f"Monitors {joined}"
 
 
+def _grab_with_timeout(grab_fn: Any, *, timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Any:
+    """Run a screen-grab callable in a daemon thread with a hard timeout.
+
+    ``ImageGrab.grab`` / ``pyautogui.screenshot`` are blocking C-level calls
+    that cannot be interrupted from Python. If one hangs (locked display, DRM,
+    driver stall) it would otherwise hold ``_CAPTURE_LOCK`` forever and deadlock
+    every subsequent capture, hanging analysis and blocking Start. Running the
+    grab in a short-lived daemon thread lets us abandon it after ``timeout``
+    seconds, release the lock, and surface a ``TimeoutError`` so the caller can
+    fail fast and retry.
+    """
+    result: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            result["value"] = grab_fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in caller thread
+            result["exc"] = exc
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout)
+    if thread.is_alive():
+        # The underlying capture is stuck and cannot be killed; abandon it so
+        # the caller can release the lock and report a timeout.
+        raise TimeoutError(f"Screen capture did not complete within {timeout:.0f}s")
+    if "exc" in result:
+        raise result["exc"]
+    return result["value"]
+
+
 class PyAutoGUIScreenCapturer:
     """Default multi-monitor screen capturer backed by ``PIL.ImageGrab`` and ``pyautogui``."""
 
@@ -479,16 +516,29 @@ class PyAutoGUIScreenCapturer:
 
             try:
                 # Serialize full-desktop captures across threads (see
-                # _CAPTURE_LOCK) to avoid the concurrent-grab deadlock.
+                # _CAPTURE_LOCK) to avoid the concurrent-grab deadlock, and
+                # bound each grab with a timeout so a stuck capture cannot
+                # hold the lock forever.
                 with _CAPTURE_LOCK:
-                    shot = ImageGrab.grab(bbox=bbox, all_screens=True)
+                    shot = _grab_with_timeout(
+                        lambda: ImageGrab.grab(bbox=bbox, all_screens=True),
+                        timeout=CAPTURE_TIMEOUT_SECONDS,
+                    )
             except TypeError:
                 with _CAPTURE_LOCK:
-                    shot = ImageGrab.grab(bbox=bbox)
+                    shot = _grab_with_timeout(
+                        lambda: ImageGrab.grab(bbox=bbox),
+                        timeout=CAPTURE_TIMEOUT_SECONDS,
+                    )
 
             if getattr(shot, "mode", "RGB") != "RGB":
                 shot = shot.convert("RGB")
             return np.asarray(shot)
+        except TimeoutError as exc:
+            # A stuck capture: fail fast and release _CAPTURE_LOCK (the `with`
+            # block already exited) so the app and later analyses can recover
+            # instead of hanging indefinitely.
+            raise CaptureError(f"Screen capture timed out for region {region}: {exc}") from exc
         except (ImportError, NotImplementedError, OSError, ValueError):
             logger.debug(
                 "ImageGrab multi-screen capture unavailable for %s; falling back to pyautogui.",
@@ -498,8 +548,16 @@ class PyAutoGUIScreenCapturer:
 
         import pyautogui
 
-        with _CAPTURE_LOCK:
-            fallback_shot = pyautogui.screenshot(region=region)
+        try:
+            with _CAPTURE_LOCK:
+                fallback_shot = _grab_with_timeout(
+                    lambda: pyautogui.screenshot(region=region),
+                    timeout=CAPTURE_TIMEOUT_SECONDS,
+                )
+        except TimeoutError as exc:
+            raise CaptureError(
+                f"Screen capture timed out for region {region}: {exc}"
+            ) from exc
         if hasattr(fallback_shot, "mode") and fallback_shot.mode != "RGB":
             fallback_shot = fallback_shot.convert("RGB")
         return np.asarray(fallback_shot)
