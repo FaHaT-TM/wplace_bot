@@ -179,6 +179,20 @@ jobs:
           }
 
           $assetName = "wplace_bot.zip"
+          # Delete any existing asset with the same name before uploading:
+          # re-publishing an existing tag otherwise fails with 422 (Unprocessable
+          # Entity) because GitHub rejects an asset upload whose name is taken.
+          try {
+            $existingAssets = Invoke-RestMethod -Uri "$($release.assets_url)?per_page=100" -Headers $headers
+            foreach ($asset in $existingAssets) {
+              if ($asset.name -eq $assetName) {
+                Write-Host "::notice::Deleting existing asset $($asset.name) ($($asset.id)) before re-upload"
+                Invoke-RestMethod -Uri $asset.url -Method Delete -Headers $headers | Out-Null
+              }
+            }
+          } catch {
+            Write-Host "::warning::Could not list/delete existing assets for $tag : $($_.Exception.Message)"
+          }
           $uploadUrl = $release.upload_url -replace '\{.*\}', "?name=$assetName"
           try {
             Invoke-RestMethod -Uri $uploadUrl -Method Post -Headers @{ Authorization = "Bearer $token" } -InFile "dist/$assetName" -ContentType "application/octet-stream" | Out-Null
