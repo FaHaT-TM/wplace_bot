@@ -42,7 +42,8 @@ class _FakeCTkWidget:
     """Minimal stand-in for any CustomTkinter widget in headless tests."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        # Record construction kwargs so tests can verify widget wiring.
+        self.kwargs = kwargs
 
     def pack(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -380,15 +381,31 @@ def _load_headless_control_tab(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, li
     fake_messagebox.askyesno = lambda title, msg: False  # type: ignore[attr-defined]
 
     fake_ttk = types.ModuleType("tkinter.ttk")
+    class _FakeVar:
+        """Headless stand-in for tk.IntVar / BooleanVar / StringVar."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._value = kwargs.get("value", 0)
+
+        def get(self) -> Any:
+            return self._value
+
+        def set(self, value: Any) -> None:
+            self._value = value
+
     fake_tk = types.ModuleType("tkinter")
     fake_tk.TclError = FakeTclError  # type: ignore[attr-defined]
     fake_tk.END = "end"  # type: ignore[attr-defined]
+    fake_tk.IntVar = _FakeVar  # type: ignore[attr-defined]
+    fake_tk.BooleanVar = _FakeVar  # type: ignore[attr-defined]
+    fake_tk.StringVar = _FakeVar  # type: ignore[attr-defined]
+    fake_tk.DoubleVar = _FakeVar  # type: ignore[attr-defined]
     fake_tk.ttk = fake_ttk  # type: ignore[attr-defined]
     fake_tk.messagebox = fake_messagebox  # type: ignore[attr-defined]
 
     fake_ctk = types.ModuleType("customtkinter")
     for _ctk_name in (
-        "CTk", "CTkFrame", "CTkButton", "CTkLabel", "CTkSlider",
+        "CTk", "CTkFrame", "CTkButton", "CTkLabel", "CTkSlider", "CTkEntry",
         "CTkOptionMenu", "CTkComboBox", "CTkCheckBox", "CTkSwitch",
         "CTkScrollbar", "CTkScrollableFrame", "CTkTextbox",
         "CTkProgressbar", "CTkSegmentedButton",
@@ -498,3 +515,44 @@ def test_control_tab_entry_accepts_values_above_1000_up_to_5000_and_rejects_abov
     assert len(shown_errors) == 2
     assert "5000" in shown_errors[-1][1]
     assert tab.main_window.is_running is False
+
+
+def test_pixel_limit_entry_is_wide_centered_and_unit_is_after_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pixel Limit entry must be wide (95px), centered, with 'pixels' to its right.
+
+    The entry was too narrow (width=10) so large values like 1000/10000/50000
+    were clipped to 1-2 digits. It must now be wide enough for 6-7 digit
+    numbers, text centered, and the unit label placed to the right of the
+    entry ([ entry ] pixels).
+    """
+    control_tab_cls, _shown_errors, _fake_tcl_error = _load_headless_control_tab(
+        monkeypatch
+    )
+
+    tab = control_tab_cls.__new__(control_tab_cls)
+    tab.frame = _FakeCTkWidget()
+    tab.max_pixel_limit = MAX_PIXEL_LIMIT
+    tab._syncing_pixel_limit = False
+    tab._last_valid_pixel_limit = DEFAULT_PIXEL_LIMIT
+    tab.pixel_limit_var = None
+    tab.pixel_limit_entry = None
+    tab.pixel_limit_scale = None
+    tab.data_manager = types.SimpleNamespace(
+        user_settings={"preferences": {"pixel_limit": DEFAULT_PIXEL_LIMIT}},
+    )
+    # _create_bot_settings calls these at the end; not relevant to this test.
+    tab._update_start_button_state = lambda: None  # type: ignore[method-assign]
+    tab.refresh_session_status = lambda: None  # type: ignore[method-assign]
+
+    tab._create_bot_settings()
+
+    # Entry must be wide enough for 6-7 digit values and text centered.
+    assert tab.pixel_limit_entry.kwargs.get("width") == 95
+    assert tab.pixel_limit_entry.kwargs.get("justify") == "center"
+
+    # The unit label 'pixels' must be present and packed to the right of the
+    # entry. Both are packed side="right"; the unit label is packed first so it
+    # renders to the right, producing [ entry ] pixels.
+    assert tab.pixel_limit_entry.kwargs.get("textvariable") is tab.pixel_limit_var

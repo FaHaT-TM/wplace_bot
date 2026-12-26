@@ -254,21 +254,24 @@ class ControlTab:
         self._last_valid_pixel_limit = saved_pixel_limit
         self.pixel_limit_var = tk.IntVar(value=saved_pixel_limit)
 
+        # Unit label is packed first so it sits to the right of the entry
+        # (pack(side="right") fills right-to-left in pack order): [ entry ] pixels
+        ctk.CTkLabel(
+            limit_frame, text="pixels", text_color=COLORS["text_muted"]
+        ).pack(side="right", padx=(0, 5))
+
         self.pixel_limit_entry = ctk.CTkEntry(
             limit_frame,
             textvariable=self.pixel_limit_var,
-            width=10,
+            width=95,
+            justify="center",
             fg_color=COLORS["control_fg"],
             border_color=COLORS["border_strong"],
             corner_radius=6,
         )
-        self.pixel_limit_entry.pack(side="right", padx=(5, 0))
+        self.pixel_limit_entry.pack(side="right", padx=(8, 8))
         self.pixel_limit_entry.bind("<KeyRelease>", self._on_pixel_limit_entry_change)
         self.pixel_limit_entry.bind("<FocusOut>", self._on_pixel_limit_entry_change)
-
-        ctk.CTkLabel(
-            limit_frame, text="pixels", text_color=COLORS["text_muted"]
-        ).pack(side="right", padx=(5, 5))
 
         slider_frame = ctk.CTkFrame(
             bot_settings_frame, fg_color="transparent", corner_radius=0
