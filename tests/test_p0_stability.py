@@ -504,3 +504,56 @@ def test_region_selector_uses_root_screen_coordinates(
     selector.on_release(release_event)
 
     assert selected == [(1970, 70, 200, 150)]
+
+
+def test_analysis_worker_completes_even_if_progress_clear_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``analysis_complete`` must be enqueued BEFORE the on-disk progress clear.
+
+    A hung/failing disk delete (AV scan, slow/synced volume) in
+    ``clear_session_progress`` must never block the UI from learning that
+    analysis succeeded and re-enabling the Start button — otherwise the
+    reanalysis never delivers ``analysis_complete``, the pending start never
+    fires, and the bot never starts (the persisting cannot-relaunch issue).
+    """
+    monkeypatch.chdir(tmp_path)
+    from core.analysis_worker import AnalysisWorker
+
+    dm = DataManager(
+        colors_file=str(COLORS_JSON_PATH),
+        settings_file=str(tmp_path / "settings.json"),
+    )
+    dm.set_canvas_region((100, 100, 200, 200))
+    dm.set_palette_region((100, 400, 200, 50))
+
+    palette_img = np.full((50, 200, 3), 50, dtype=np.uint8)
+    palette_img[15:35, 35:65] = [237, 28, 36]  # Red swatch
+    canvas_img = np.zeros((200, 200, 3), dtype=np.uint8)
+
+    class SimpleCapturer:
+        def screen_size(self) -> tuple[int, int]:
+            return (1920, 1080)
+
+        def screenshot(self, region: tuple[int, int, int, int]) -> np.ndarray:
+            if region == dm.palette_region:
+                return palette_img.copy()
+            if region == dm.canvas_region:
+                return canvas_img.copy()
+            raise AssertionError(f"Unexpected region: {region}")
+
+    # Force the on-disk progress clear to fail; completion must still be delivered.
+    def _boom(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk hung / AV locked the progress file")
+
+    monkeypatch.setattr("core.analysis_worker.clear_session_progress", _boom)
+
+    worker = AnalysisWorker(dm, screen_capturer=SimpleCapturer())
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_analysis(msg_queue)
+    assert worker.thread is not None
+    worker.thread.join(timeout=3.0)
+
+    msg = msg_queue.get_nowait()
+    assert msg["type"] == "analysis_complete"
+    assert msg["colors_found"] == 1

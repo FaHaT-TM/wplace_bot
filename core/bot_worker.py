@@ -722,16 +722,19 @@ class BotWorker:
                     checkpoint_status = "limit_reached"
                 else:
                     checkpoint_status = "completed"
-                self._flush_checkpoint(checkpoint_status)
+            else:
+                checkpoint_status = "completed"
 
             end_phase = (
                 "stopped" if (stopped_user or cancelled_by_mouse) else "after_paint"
             )
-            # Enqueue completion BEFORE the (best-effort, potentially slow)
-            # site-counter sync. A hung capture/OCR call must never block the UI
-            # from learning the run finished and re-enabling the Start button —
-            # otherwise painting appears to complete but the app cannot be
-            # restarted (is_running stays True, Start disabled).
+            # Enqueue completion FIRST — before any best-effort, potentially
+            # slow disk work (checkpoint flush) or site-counter sync. A hung
+            # fsync (AV scan, slow/synced volume) or a hung capture/OCR call
+            # must never block the UI from learning the run finished and
+            # re-enabling the Start button — otherwise painting appears to
+            # complete but the app cannot be restarted (is_running stays True,
+            # Start disabled, and the next run never starts).
             message_queue.put(
                 {
                     "type": "bot_complete",
@@ -742,6 +745,9 @@ class BotWorker:
                     "generation": generation,
                 }
             )
+            # Best-effort checkpoint flush AFTER completion is delivered.
+            if total_pixels_painted > 0:
+                self._flush_checkpoint(checkpoint_status)
             self._sync_site_counter(
                 end_phase,
                 message_queue,
@@ -754,13 +760,12 @@ class BotWorker:
                 self.mouse_moved = True
                 self.is_running = False
                 self._stop_event.set()
-                if total_pixels_painted > 0:
-                    self._flush_checkpoint("canceled_by_mouse")
                 self.logger.warning(
                     "PyAutoGUI fail-safe triggered - emergency stopping bot"
                 )
-                # Enqueue completion BEFORE the best-effort site-counter sync
-                # (see normal-path comment) so a hung sync cannot block restart.
+                # Enqueue completion BEFORE any best-effort disk work (checkpoint
+                # flush) or site-counter sync (see normal-path comment) so a
+                # hung fsync/capture cannot block restart.
                 message_queue.put(
                     {
                         "type": "bot_complete",
@@ -771,6 +776,8 @@ class BotWorker:
                         "generation": generation,
                     }
                 )
+                if total_pixels_painted > 0:
+                    self._flush_checkpoint("canceled_by_mouse")
                 self._sync_site_counter(
                     "stopped",
                     message_queue,
@@ -778,12 +785,12 @@ class BotWorker:
                     generation=generation,
                 )
             else:
-                if total_pixels_painted > 0:
-                    self._flush_checkpoint("error")
                 module_logger.exception("Unhandled error in BotWorker")
                 message_queue.put(
                     {"type": "bot_error", "error": str(exc), "generation": generation}
                 )
+                if total_pixels_painted > 0:
+                    self._flush_checkpoint("error")
         finally:
             self._cancel_watchdog()
             if self._generation == generation:

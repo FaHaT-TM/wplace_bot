@@ -459,7 +459,13 @@ class DataManager:
         canvas_scale: tuple[float, float] = (1.0, 1.0),
         canvas_image_rgb: Any = None,
     ) -> None:
-        """Store fresh runtime analysis results and reset painted-session tracking."""
+        """Store fresh runtime analysis results and reset painted-session tracking.
+
+        Resets the in-memory painted-position tracking only. The on-disk
+        progress file is cleared separately (best-effort, after the
+        ``analysis_complete`` message is enqueued) so a hung disk delete can
+        never block the UI from learning that analysis succeeded.
+        """
         with self._progress_lock:
             self.pixel_size = pixel_size
             self.pixel_map = {pos: dict(colors) for pos, colors in pixel_map.items()}
@@ -468,8 +474,6 @@ class DataManager:
             self.canvas_image_rgb = canvas_image_rgb
             self.painted_positions = set()
             self.template_fingerprint = compute_template_fingerprint(self.pixel_map)
-
-        clear_session_progress(self.progress_file)
 
     def record_painted_pixel(
         self,
