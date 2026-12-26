@@ -73,7 +73,9 @@ class _FakeCTkWidget:
     """Minimal stand-in for any CustomTkinter widget in headless tests."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        # Record construction kwargs so tests can verify widget wiring
+        # (e.g. CTkOptionMenu created with variable=...).
+        self.kwargs = kwargs
 
     def pack(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -82,10 +84,11 @@ class _FakeCTkWidget:
         pass
 
     def config(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        # Record configuration updates so tests can assert on them.
+        self.kwargs.update(kwargs)
 
     def configure(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        self.config(*args, **kwargs)
 
     def bind(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -120,9 +123,25 @@ def _install_fake_tkinter(
     fake_messagebox.askyesno = lambda title, msg: False  # type: ignore[attr-defined]
 
     fake_ttk = types.ModuleType("tkinter.ttk")
+    class _FakeVar:
+        """Headless stand-in for tk.StringVar / tk.DoubleVar / tk.BooleanVar."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._value = kwargs.get("value", "")
+
+        def get(self) -> Any:
+            return self._value
+
+        def set(self, value: Any) -> None:
+            self._value = value
+
     fake_tk = types.ModuleType("tkinter")
     fake_tk.TclError = FakeTclError  # type: ignore[attr-defined]
     fake_tk.END = "end"  # type: ignore[attr-defined]
+    fake_tk.StringVar = _FakeVar  # type: ignore[attr-defined]
+    fake_tk.DoubleVar = _FakeVar  # type: ignore[attr-defined]
+    fake_tk.BooleanVar = _FakeVar  # type: ignore[attr-defined]
+    fake_tk.IntVar = _FakeVar  # type: ignore[attr-defined]
     fake_tk.ttk = fake_ttk  # type: ignore[attr-defined]
     fake_tk.messagebox = fake_messagebox  # type: ignore[attr-defined]
 
@@ -1249,3 +1268,83 @@ def test_start_bot_does_not_call_mouse_position_on_main_thread(
     # start_bot returned successfully — position() was deferred to the worker.
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
+
+
+# ---------------------------------------------------------------------------
+# 6. Regression: paint-mode combobox binding + Start button not dead
+# ---------------------------------------------------------------------------
+
+
+def test_paint_mode_combo_is_bound_to_paint_mode_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CTkOptionMenu must be created with variable=paint_mode_var.
+
+    Without a bound variable the option menu keeps its own internal
+    StringVar and the user's selection never reaches paint_mode_var, so the
+    selected painting mode is silently ignored. This guards against a
+    regression of that wiring.
+    """
+    _shown_errors, _fake_tcl_error = _install_fake_tkinter(monkeypatch)
+    control_tab_mod = importlib.import_module("gui.tabs.control_tab")
+    ControlTab = control_tab_mod.ControlTab
+
+    tab = ControlTab.__new__(ControlTab)
+    tab.data_manager = types.SimpleNamespace(
+        user_settings={"preferences": {"paint_mode": "balanced"}},
+    )
+    tab._save_timer = None
+    tab.main_window = types.SimpleNamespace(
+        root=types.SimpleNamespace(
+            after=lambda ms, fn: "t1",
+            after_cancel=lambda tid: None,
+        ),
+        save_user_settings=lambda: None,
+    )
+    tab._create_paint_mode_section(_FakeCTkWidget())
+
+    # The combobox construction must pass the paint mode variable.
+    combo_kwargs = tab.paint_mode_combo.kwargs
+    assert combo_kwargs.get("variable") is tab.paint_mode_var
+
+    # Simulate the option menu writing the user's selection back through the
+    # bound variable, then verify the selection actually flows through.
+    tab.paint_mode_var.set("Turbo")
+    mode = tab._selected_paint_mode()
+    assert mode.name == "Turbo"
+
+    # The description label must reflect the newly selected mode.
+    tab._on_paint_mode_change()
+    assert "Maximum speed" in str(tab.paint_mode_desc_label.kwargs.get("text", ""))
+
+
+def test_start_button_not_disabled_without_analysis_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Start must stay enabled without analysis data so clicking it surfaces
+    a messagebox instead of doing nothing.
+
+    After an app restart the in-memory analysis data is gone and, if
+    'Reanalyze before starting' is unchecked, the old logic disabled Start
+    and pressing it produced no effect at all. The button must remain enabled
+    so the click handler can show a clear error.
+    """
+    _shown_errors, _fake_tcl_error = _install_fake_tkinter(monkeypatch)
+    control_tab_mod = importlib.import_module("gui.tabs.control_tab")
+    ControlTab = control_tab_mod.ControlTab
+
+    tab = ControlTab.__new__(ControlTab)
+    tab.start_btn = StubWidget(state="normal")
+    tab.dry_run_btn = StubWidget(state="normal")
+    # No analysis data and reanalyze unchecked — the previously dead state.
+    tab.data_manager = types.SimpleNamespace(
+        has_analysis_data=lambda: False,
+        has_regions=lambda: False,
+    )
+    tab.reanalyze_var = StubBoolVar(False)
+
+    tab._update_start_button_state()
+
+    # Both buttons must remain enabled (not disabled/dead).
+    assert tab.start_btn.state == "normal"
+    assert tab.dry_run_btn.state == "normal"

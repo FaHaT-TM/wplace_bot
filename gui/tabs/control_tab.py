@@ -384,6 +384,12 @@ class ControlTab:
             speed_frame,
             values=[mode.name for mode in list_painting_modes()],
             command=lambda _value: self._on_paint_mode_change(),
+            # Bind the option menu to paint_mode_var: without this the menu
+            # keeps its own internal StringVar and the user's selection is
+            # never written back, so the selected mode is silently ignored
+            # (description label never updates and the worker always receives
+            # the initial/saved mode).
+            variable=self.paint_mode_var,
             **OPTION_MENU_STYLE,  # type: ignore[arg-type]
         )
         self.paint_mode_combo.set(resolved_mode.name)
@@ -911,12 +917,20 @@ class ControlTab:
             self.start_btn.configure(text=label)
 
     def _update_start_button_state(self) -> None:
-        """Update Start and Dry Run button states based on analysis data and reanalyze checkbox."""
-        should_enable = self.data_manager.has_analysis_data() or self.reanalyze_var.get()
-        target_state = "normal" if should_enable else "disabled"
-        self.start_btn.configure(state=target_state)
+        """Keep Start and Dry Run buttons clickable; the click handlers validate.
+
+        The buttons must never be left in a dead/disabled state when the user
+        can still act: after an app restart the in-memory analysis data is gone
+        and, if "Reanalyze before starting" is unchecked, the old logic would
+        disable Start and pressing it would do nothing at all. Keeping the
+        buttons enabled lets ``_launch_run`` show the "No Analysis Data" (or
+        "Regions Not Selected") messagebox instead of a silent no-op. Active
+        runs still disable the buttons via ``_prepare_bot_start`` and restore
+        them via ``on_bot_complete`` / ``on_bot_error``.
+        """
+        self.start_btn.configure(state="normal")
         if self.dry_run_btn is not None:
-            self.dry_run_btn.configure(state=target_state)
+            self.dry_run_btn.configure(state="normal")
 
     def log_message(self, message: str) -> None:
         """Append a message line to the log widget (must be called on main thread)."""
