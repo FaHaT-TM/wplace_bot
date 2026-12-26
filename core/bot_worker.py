@@ -229,7 +229,6 @@ class BotWorker:
             self._stop_event.set()
 
         self._cancel_watchdog()
-        is_dry_run = bool(settings.get("dry_run", False))
         self._paint_mode = resolve_painting_mode(
             settings.get("paint_mode", DEFAULT_PAINT_MODE_ID)
         )
@@ -243,9 +242,12 @@ class BotWorker:
         self.stopped_by_user = False
         self.mouse_moved = False
         self._last_progress_monotonic = time.monotonic()
-        self.last_bot_mouse_pos = (
-            None if is_dry_run else self._get_mouse().position()
-        )
+        # The mouse-movement-cancel baseline is captured in the worker thread
+        # (see _bot_worker), NOT here: self._get_mouse().position() is a
+        # blocking call, and start_bot runs on the Tkinter main thread via
+        # enable_start_button -> _execute_bot_start. A blocked position() would
+        # freeze the UI (no "Analysis completed successfully", no bot start).
+        self.last_bot_mouse_pos = None
         self.thread = threading.Thread(
             target=self._bot_worker,
             args=(message_queue, enabled_colors, settings, generation),
@@ -600,6 +602,11 @@ class BotWorker:
         self._started_monotonic = time.monotonic()
         self._tls.generation = generation
         try:
+            # Capture the mouse-movement-cancel baseline here (worker thread)
+            # rather than in start_bot (main thread): position() is blocking
+            # and must not run on the Tkinter main thread.
+            if not is_dry_run:
+                self.last_bot_mouse_pos = self._get_mouse().position()
             pre_reading = self._sync_site_counter(
                 "before_paint",
                 message_queue,
@@ -745,6 +752,11 @@ class BotWorker:
                     "generation": generation,
                 }
             )
+            # The painting loop is done — cancel the stall watchdog now so a
+            # hung best-effort disk flush / site-counter sync below cannot
+            # trigger a spurious "Bot stalled" bot_error after the run already
+            # completed and delivered bot_complete.
+            self._cancel_watchdog()
             # Best-effort checkpoint flush AFTER completion is delivered.
             if total_pixels_painted > 0:
                 self._flush_checkpoint(checkpoint_status)
