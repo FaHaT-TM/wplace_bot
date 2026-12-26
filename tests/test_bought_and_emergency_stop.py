@@ -1205,3 +1205,47 @@ def test_bot_complete_enqueued_before_checkpoint_flush(
         message_types.append(msg_queue.get_nowait()["type"])
     # bot_complete must be delivered even though the checkpoint flush raised.
     assert "bot_complete" in message_types
+
+
+def test_start_bot_does_not_call_mouse_position_on_main_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``start_bot`` must NOT block on ``mouse.position()`` (main-thread call).
+
+    ``start_bot`` runs on the Tkinter main thread (via ``enable_start_button``
+    -> ``_execute_bot_start``). The mouse-movement-cancel baseline
+    (``position()``) is a blocking call and must be deferred to the worker
+    thread, otherwise a blocked ``position()`` freezes the UI (no
+    "Analysis completed successfully", no bot start).
+    """
+    from core.bot_worker import BotWorker
+
+    dm = types.SimpleNamespace(
+        canvas_region=(100, 100, 500, 500),
+        palette_region=(100, 700, 400, 50),
+        color_position_map={(237, 28, 36): (120, 720)},
+        pixel_map={
+            (10, 10): {"preview_color": (36, 28, 237), "pixel_color": (0, 0, 0)},
+        },
+    )
+
+    class StubMouse:
+        def position(self):
+            raise RuntimeError("position() must not run on the main thread")
+
+        def click(self, x: int, y: int) -> None:
+            pass
+
+    worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
+
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    # start_bot must return without raising even though position() would raise
+    # if it were called on the main thread.
+    worker.start_bot(
+        msg_queue,
+        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": False},
+    )
+    # start_bot returned successfully — position() was deferred to the worker.
+    assert worker.thread is not None
+    worker.thread.join(timeout=2.0)
