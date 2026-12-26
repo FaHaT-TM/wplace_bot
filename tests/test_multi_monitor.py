@@ -15,8 +15,9 @@ from PIL import Image
 
 from core.color_detection import save_palette_debug_image
 from core.data_manager import DataManager
-from core.exceptions import RegionError
+from core.exceptions import CaptureError, RegionError
 from core.screen_capture import (
+    CAPTURE_TIMEOUT_SECONDS,
     MonitorInfo,
     PyAutoGUIScreenCapturer,
     compute_virtual_screen_bounds,
@@ -618,3 +619,41 @@ def test_setup_tab_preserves_secondary_monitor_regions_and_resets_unplugged(
     assert "Monitor 2" in tab.canvas_status.text
     assert dm.palette_region is None
     assert tab.palette_status.fg == "#F0A84F"
+
+
+def test_screenshot_capturer_times_out_stuck_grab_and_releases_capture_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stuck ImageGrab.grab must time out, raise CaptureError, and free the lock.
+
+    A blocking C-level capture cannot be interrupted; without a timeout it would
+    hold _CAPTURE_LOCK forever, hanging analysis and blocking every later
+    capture (so Start never proceeds). The capture must abandon the stuck grab
+    after the budget, release the lock, and surface a CaptureError so the app
+    recovers and can retry.
+    """
+    import core.screen_capture as sc
+
+    def hanging_grab(*args: Any, **kwargs: Any) -> Image.Image:
+        import time
+
+        time.sleep(2)  # simulate a stuck capture (> 0.2s timeout)
+        return Image.new("RGB", (10, 10))
+
+    monkeypatch.setattr("PIL.ImageGrab.grab", hanging_grab)
+    # Shrink the budget so the test runs fast; the real constant is 30s.
+    monkeypatch.setattr(sc, "CAPTURE_TIMEOUT_SECONDS", 0.2)
+
+    capturer = PyAutoGUIScreenCapturer()
+
+    # First call: stuck grab times out and raises CaptureError.
+    with pytest.raises(CaptureError):
+        capturer.screenshot((100, 200, 60, 40))
+
+    # The lock must have been released: a second call also fails fast with
+    # CaptureError (timeout) rather than blocking forever on the held lock.
+    with pytest.raises(CaptureError):
+        capturer.screenshot((100, 200, 60, 40))
+
+    # Sanity: the constant is a sane positive number.
+    assert CAPTURE_TIMEOUT_SECONDS > 0
