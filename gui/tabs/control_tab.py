@@ -610,7 +610,21 @@ class ControlTab:
                         "phase": phase,
                     }
                 )
+            except Exception as exc:  # noqa: BLE001 - surface in Log, never crash
+                self.log_message(
+                    f"Site counter sync failed: {exc}"
+                )
+                msg_queue.put(
+                    {
+                        "type": "site_limit_synced",
+                        "reading": None,
+                        "phase": phase,
+                        "error": str(exc),
+                    }
+                )
             finally:
+                # Always clear the in-progress flag so a later sync/stop is not
+                # blocked by a worker that errored or was abandoned.
                 self._sync_in_progress = False
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -807,7 +821,14 @@ class ControlTab:
             self._execute_bot_start(dry_run=dry_run)
 
     def _stop_bot(self) -> None:
-        """Immediately halt reanalysis and/or active painting (Emergency Stop)."""
+        """Immediately halt reanalysis and/or active painting (Emergency Stop).
+
+        Sets the stop flags on every active worker and resets the UI on the
+        main thread right away, regardless of whether a worker thread is still
+        alive (it may be stuck inside a blocking capture/OCR call that the stop
+        event cannot interrupt). Superseding the bot generation drops any late
+        messages from the stuck run so they cannot re-stick the UI.
+        """
         was_pending_analysis = bool(
             getattr(self, "_pending_start_after_analysis", False)
             or getattr(self, "_pending_dry_run_after_analysis", False)
@@ -818,26 +839,40 @@ class ControlTab:
         if self.stop_btn is not None:
             self.stop_btn.configure(state="disabled")
 
+        # Signal all workers to stop. supersede() bumps the bot generation so
+        # late/stuck worker messages are treated as stale and dropped.
         analysis_worker = getattr(self.main_window, "analysis_worker", None)
         if analysis_worker is not None and hasattr(analysis_worker, "stop_analysis"):
             analysis_worker.stop_analysis()
-
+        self.bot_worker.supersede()
         self.bot_worker.stop_bot()
 
-        bot_thread = getattr(self.bot_worker, "thread", None)
-        bot_alive = bot_thread is not None and bot_thread.is_alive()
+        # Reset the UI immediately on the main thread. A worker thread stuck in
+        # a blocking call cannot be interrupted, so we must not wait for it to
+        # finish before unblocking the controls and the progress bar.
+        self.main_window.is_running = False
+        if self.start_btn is not None:
+            self.start_btn.configure(state="normal")
+        if self.resume_btn is not None:
+            self.resume_btn.configure(state="normal")
+        if self.reset_progress_btn is not None:
+            self.reset_progress_btn.configure(state="normal")
+        if self.dry_run_btn is not None:
+            self.dry_run_btn.configure(state="normal")
+        self.refresh_session_status()
+        self._update_start_button_state()
+        # Reset the progress bar so it does not stay frozen at its last value.
+        if getattr(self, "progress_var", None) is not None:
+            self.progress_var.set(0.0)
 
-        if was_pending_analysis and not bot_alive:
-            self.main_window.is_running = False
-            self._update_start_button_state()
-            self.refresh_session_status()
+        if was_pending_analysis:
             self.status_label.configure(text="Stopped")
             self.log_message("Operation canceled by user before painting started.")
-            if self.auto_sync_enabled:
-                self.request_site_limit_sync(phase="stopped")
         else:
-            self.status_label.configure(text="Stopping...")
-            self.log_message("Emergency Stop requested - halting bot...")
+            self.status_label.configure(text="Stopped")
+            self.log_message("Emergency Stop requested - bot halted.")
+        if self.auto_sync_enabled:
+            self.request_site_limit_sync(phase="stopped")
 
     def _prepare_bot_start(self, *, dry_run: bool = False) -> None:
         """Prepare UI controls for active bot or Dry-Run execution."""
@@ -948,6 +983,11 @@ class ControlTab:
         self.progress_var.set(max(0.0, min(1.0, float(progress) / 100.0)))
         self.status_label.configure(text=status_text)
 
+    def _reset_progress_bar(self) -> None:
+        """Reset the progress bar to zero (used on stop/complete/error)."""
+        if getattr(self, "progress_var", None) is not None:
+            self.progress_var.set(0.0)
+
     def on_analysis_error(self, error_message: str) -> None:
         """Reset running state and controls if reanalysis fails."""
         self._pending_start_after_analysis = False
@@ -1033,6 +1073,7 @@ class ControlTab:
         if self.dry_run_btn is not None:
             self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
+        self._reset_progress_bar()
 
         if stopped_by_user:
             self.status_label.configure(text=f"Stopped by user ({total_painted} pixels)")
@@ -1072,6 +1113,7 @@ class ControlTab:
         if self.dry_run_btn is not None:
             self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
+        self._reset_progress_bar()
         self.status_label.configure(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
 

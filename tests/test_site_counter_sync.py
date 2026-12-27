@@ -6,6 +6,7 @@ import importlib
 import json
 import queue
 import sys
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -876,7 +877,7 @@ def test_control_tab_stop_bot_gates_stopped_sync_on_auto_sync(
         config=lambda **_kw: None, configure=lambda **_kw: None
     )
     tab.bot_worker = types.SimpleNamespace(
-        stop_bot=lambda: None, thread=None
+        stop_bot=lambda: None, supersede=lambda: None, thread=None
     )
     tab.main_window = types.SimpleNamespace(
         is_running=False,
@@ -996,3 +997,137 @@ def test_screenshot_serializes_concurrent_full_desktop_captures(
     assert len(results) == 2
     # The two concurrent captures must never have overlapped.
     assert max_active == 1
+
+
+# ---------------------------------------------------------------------------
+# Regression: OCR timeout, Stop-button reset, sync-worker error handling
+# ---------------------------------------------------------------------------
+
+
+class _DummyWidget:
+    """Widget stub tracking configured state/text for assertions."""
+
+    def __init__(self, state: str = "normal", text: str = "") -> None:
+        self.state = state
+        self.text = text
+
+    def configure(self, **kwargs: object) -> None:
+        if "state" in kwargs:
+            self.state = str(kwargs["state"])
+        if "text" in kwargs:
+            self.text = str(kwargs["text"])
+
+    def config(self, **kwargs: object) -> None:
+        self.configure(**kwargs)
+
+
+def test_try_winocr_times_out_stuck_recognition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hung winocr.recognize_pil_sync must time out and return None, not hang."""
+    import time
+
+    import core.site_counter as sc
+    from core.site_counter import _try_winocr
+
+    monkeypatch.setattr(sc.sys, "platform", "win32")
+    monkeypatch.setattr(sc, "OCR_TIMEOUT_SECONDS", 0.2)
+
+    fake_winocr = types.ModuleType("winocr")
+
+    def _hang(*args: Any, **kwargs: Any) -> None:
+        time.sleep(2)  # simulate an uninterruptible stuck OCR call
+
+    fake_winocr.recognize_pil_sync = _hang  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "winocr", fake_winocr)
+
+    img = np.zeros((20, 40, 3), dtype=np.uint8)
+    # Must return None (timeout) instead of blocking forever.
+    assert _try_winocr(img) is None
+
+
+def test_stop_bot_resets_ui_even_when_thread_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop must reset buttons/progress/status even if the worker thread is stuck."""
+    _install_fake_tkinter(monkeypatch)
+    control_mod = importlib.import_module("gui.tabs.control_tab")
+    tab = control_mod.ControlTab.__new__(control_mod.ControlTab)
+    tab._pending_start_after_analysis = False
+    tab._pending_dry_run_after_analysis = False
+    tab.start_btn = _DummyWidget(state="disabled")
+    tab.resume_btn = _DummyWidget(state="disabled")
+    tab.reset_progress_btn = _DummyWidget(state="disabled")
+    tab.dry_run_btn = _DummyWidget(state="disabled")
+    tab.stop_btn = _DummyWidget(state="normal")
+    tab.progress_var = _DummyVar(0.5)
+    tab.status_label = _DummyWidget(text="Painting...")
+    tab.log_message = lambda _m: None
+    tab.refresh_session_status = lambda: None
+    tab._update_start_button_state = lambda: None
+    tab.auto_sync_var = _DummyVar(False)
+
+    # Bot worker with an ALIVE (stuck) thread — Stop cannot interrupt it.
+    tab.bot_worker = types.SimpleNamespace(
+        stop_bot=lambda: None,
+        supersede=lambda: None,
+        thread=types.SimpleNamespace(is_alive=lambda: True),
+    )
+    tab.main_window = types.SimpleNamespace(
+        is_running=True,
+        analysis_worker=None,
+        save_user_settings=lambda: None,
+        root=types.SimpleNamespace(
+            after_cancel=lambda _t: None, after=lambda *_a: None
+        ),
+    )
+    tab.request_site_limit_sync = lambda phase="manual": None
+
+    tab._stop_bot()
+
+    assert tab.main_window.is_running is False
+    assert tab.start_btn.state == "normal"
+    assert tab.resume_btn.state == "normal"
+    assert tab.reset_progress_btn.state == "normal"
+    assert tab.dry_run_btn.state == "normal"
+    assert tab.stop_btn.state == "disabled"
+    assert tab.progress_var.get() == 0.0
+    assert "Stopped" in tab.status_label.text
+
+
+def test_request_site_limit_sync_worker_logs_error_and_resets_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raising sync must be logged, enqueue an error result, and reset the flag."""
+    _install_fake_tkinter(monkeypatch)
+    control_mod = importlib.import_module("gui.tabs.control_tab")
+    tab = control_mod.ControlTab.__new__(control_mod.ControlTab)
+    tab._sync_in_progress = False
+    tab.site_sync_label = _DummyWidget()
+    tab.data_manager = types.SimpleNamespace()
+    msg_queue: queue.Queue = queue.Queue()
+    tab.message_queue = msg_queue
+
+    logged: list[str] = []
+    tab.log_message = lambda m: logged.append(m)
+
+    def _raise(**_kw: Any) -> None:
+        raise RuntimeError("sync boom")
+
+    monkeypatch.setattr(control_mod, "read_site_pixel_counter", _raise)
+
+    tab.request_site_limit_sync(phase="manual")
+
+    # Wait for the daemon worker to finish (it raises immediately).
+    deadline = time.monotonic() + 2.0
+    while tab._sync_in_progress and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert tab._sync_in_progress is False
+    assert any("sync failed" in m for m in logged)
+    msgs: list[dict[str, Any]] = []
+    while not msg_queue.empty():
+        msgs.append(msg_queue.get_nowait())
+    assert any(
+        m["type"] == "site_limit_synced" and m.get("reading") is None for m in msgs
+    )

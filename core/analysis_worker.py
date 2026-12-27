@@ -211,23 +211,27 @@ class AnalysisWorker:
             palette_img_rgb = get_screen(
                 palette_region, capturer=active_capturer
             )
+            self.logger.info("Analysis: captured palette region.")
             if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             canvas_img_rgb = get_screen(
                 canvas_region, capturer=active_capturer
             )
+            self.logger.info("Analysis: captured canvas region.")
             if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
             canvas_scale = compute_region_scale(canvas_img_rgb.shape, canvas_region)
             canvas_img_bgr = cv2.cvtColor(canvas_img_rgb, cv2.COLOR_RGB2BGR)
 
+            self.logger.info("Analysis: estimating pixel size...")
             pixel_size = estimate_pixel_size(canvas_img_bgr)
             self.logger.debug(f"Estimated pixel size: {pixel_size}x{pixel_size}")
             if self._aborted(generation) or time.monotonic() > deadline:
                 return
 
+            self.logger.info("Analysis: building pixel map...")
             preview_positions = get_preview_positions_from_estimation(
                 canvas_img_bgr, pixel_size
             )
@@ -243,6 +247,7 @@ class AnalysisWorker:
                 )
                 return
 
+            self.logger.info("Analysis: detecting palette colors...")
             color_position_map = detect_palette_colors(
                 palette_img_rgb,
                 palette_region,
