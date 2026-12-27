@@ -720,9 +720,11 @@ class PlaceBotGUI:
             "site_limit_synced": self._handle_site_limit_synced,
         }
 
+        had_messages = False
         try:
             for _ in range(MAX_MESSAGES_PER_CYCLE):
                 message = self.message_queue.get_nowait()
+                had_messages = True
                 handler = message_handlers.get(message["type"])
                 if handler:
                     try:
@@ -740,7 +742,11 @@ class PlaceBotGUI:
         except queue.Empty:
             pass
 
-        self.root.after(QUEUE_PROCESS_INTERVAL, self.process_queue)
+        # All UI updates happen here on the Tkinter main thread. Drain tightly
+        # (after(0)) while messages are pending for immediate responsiveness,
+        # then fall back to a relaxed interval when idle to avoid a busy-loop.
+        delay = 0 if had_messages else QUEUE_PROCESS_INTERVAL
+        self.root.after(delay, self.process_queue)
 
 
     def _apply_dark_titlebar(self) -> None:

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -68,6 +69,13 @@ GLYPH_NORM_W: int = 28
 GLYPH_NORM_H: int = 40
 MIN_GLYPH_SCORE: float = 0.42
 MAX_VALID_COUNTER_VALUE: int = 50000
+
+# Bound the native Windows OCR call (winocr.recognize_pil_sync). It is a
+# blocking C-level call that can hang (first-time engine init, display-driver
+# stall). Without a timeout a hung OCR call would block the caller thread
+# (bot worker / manual sync) forever, freezing the UI at "Reading screen..."
+# and preventing Stop from resetting state.
+OCR_TIMEOUT_SECONDS: float = 20.0
 
 _COUNTER_SLASH_RE = re.compile(r"(\d{1,5})\s*/\s*(\d{1,5})")
 
@@ -381,6 +389,33 @@ def _recognize_polarity_mask(mask: np.ndarray) -> tuple[str, float]:
     return ("".join(chars), float(np.mean(scores)))
 
 
+def _run_with_timeout(fn: Any, *, timeout: float = OCR_TIMEOUT_SECONDS) -> Any:
+    """Run a blocking call ``fn`` in a daemon thread with a hard timeout.
+
+    ``winocr.recognize_pil_sync`` (and similar C-level OCR/capture calls) cannot
+    be interrupted from Python. If one hangs it would otherwise block the caller
+    thread forever. Running it in a short-lived daemon thread lets us abandon
+    it after ``timeout`` seconds and surface a ``TimeoutError`` so the caller
+    can fail fast and recover instead of freezing the UI.
+    """
+    result: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            result["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in caller thread
+            result["exc"] = exc
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout)
+    if thread.is_alive():
+        raise TimeoutError(f"OCR did not complete within {timeout:.0f}s")
+    if "exc" in result:
+        raise result["exc"]
+    return result["value"]
+
+
 def _try_winocr(img_rgb: np.ndarray) -> str | None:
     """Attempt native Windows 10/11 OCR via ``winocr`` if running on Windows."""
     if sys.platform != "win32":
@@ -401,10 +436,18 @@ def _try_winocr(img_rgb: np.ndarray) -> str | None:
     for variant in (padded, 255 - padded):
         try:
             pil_img = Image.fromarray(variant)
-            res = winocr.recognize_pil_sync(pil_img, "en")
+            res = _run_with_timeout(
+                lambda _img=pil_img: winocr.recognize_pil_sync(_img, "en"),
+                timeout=OCR_TIMEOUT_SECONDS,
+            )
             text = str(getattr(res, "text", "") or "").strip()
             if parse_counter_text(text) is not None:
                 return text
+        except TimeoutError:
+            logger.warning(
+                "winocr recognition timed out; skipping OCR fallback for this crop."
+            )
+            return None
         except Exception:
             logger.debug("winocr recognition pass failed", exc_info=True)
     return None
@@ -605,9 +648,15 @@ def read_site_pixel_counter(
         custom_idle_region=custom_idle_region,
         custom_paint_region=custom_paint_region,
     )
+    logger.info(
+        "Site counter sync (phase=%s): %d candidate region(s) to try.",
+        phase,
+        len(candidates),
+    )
 
     for label, base_rect in candidates:
         if monitors and not is_region_covered_by_monitors(base_rect, monitors):
+            logger.debug("Site counter: skip %s (outside monitor bounds).", label)
             continue
         if (
             not monitors
@@ -619,6 +668,7 @@ def read_site_pixel_counter(
                 or base_rect[1] + base_rect[3] > screen_size[1]
             )
         ):
+            logger.debug("Site counter: skip %s (outside screen bounds).", label)
             continue
 
         padded_rect = _expand_rect_within_monitors(base_rect, monitors, screen_size)
@@ -627,16 +677,24 @@ def read_site_pixel_counter(
             rects_to_try.append(padded_rect)
 
         for try_rect in rects_to_try:
+            logger.debug("Site counter: capturing %s region %s...", label, try_rect)
             try:
                 crop_rgb = get_screen(
                     try_rect,
                     capturer=active_capturer,
                     min_dimension=MIN_COUNTER_DIMENSION,
                 )
-            except (CaptureError, RegionError, OSError, RuntimeError):
+            except (CaptureError, RegionError, OSError, RuntimeError) as exc:
+                logger.debug(
+                    "Site counter: capture failed for %s (%s); trying next.",
+                    try_rect,
+                    exc,
+                )
                 continue
 
+            logger.debug("Site counter: captured %s; recognizing text...", try_rect)
             raw_text = recognize_counter_image(crop_rgb, allow_winocr=allow_winocr)
+            logger.debug("Site counter: OCR raw text for %s = %r", try_rect, raw_text)
             parsed = parse_counter_text(raw_text)
             if parsed is not None:
                 available, maximum = parsed

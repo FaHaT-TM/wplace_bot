@@ -109,19 +109,43 @@ class BotWorker:
         auto_sync_enabled: bool = False,
         generation: int | None = None,
     ) -> SiteCounterReading | None:
-        """Read the wplace.live pixel counter and enqueue UI update if available."""
+        """Read the wplace.live pixel counter and enqueue UI update if available.
+
+        Runs in the worker thread. Any error is logged and swallowed so a failed
+        or hung (now timeout-bounded) capture/OCR can never crash the painting
+        loop. The completion message is always enqueued before this best-effort
+        sync is attempted, so the UI is never blocked on it.
+        """
         reading: SiteCounterReading | None = None
         try:
             if self._counter_provider is not None:
+                module_logger.debug("Site counter sync (%s): using provider.", phase)
                 reading = self._counter_provider(phase)
             elif auto_sync_enabled and not self._custom_mouse_injected:
+                module_logger.info("Site counter sync (%s): reading screen...", phase)
                 reading = read_site_pixel_counter(
                     data_manager=self.data_manager,
                     phase=phase,
                 )
-        except Exception:
-            module_logger.debug(
-                "Site pixel counter sync skipped during phase=%s", phase, exc_info=True
+                if reading is not None:
+                    module_logger.info(
+                        "Site counter sync (%s): read %d/%d (%s).",
+                        phase,
+                        reading.available,
+                        reading.maximum,
+                        reading.source_label,
+                    )
+                else:
+                    module_logger.info(
+                        "Site counter sync (%s): no counter detected on screen.",
+                        phase,
+                    )
+        except Exception as exc:
+            module_logger.warning(
+                "Site pixel counter sync failed during phase=%s: %s",
+                phase,
+                exc,
+                exc_info=True,
             )
             return None
 
@@ -661,6 +685,11 @@ class BotWorker:
                     )
 
             monitors, screen_size = self._resolve_display_bounds(dry_run=is_dry_run)
+            module_logger.info(
+                "Building paint plan (pixel_limit=%s, dry_run=%s)...",
+                effective_limit,
+                is_dry_run,
+            )
             plan = build_paint_plan(
                 data_manager=self.data_manager,
                 enabled_colors=enabled_colors,
@@ -670,6 +699,11 @@ class BotWorker:
                 palette_switch_delay_s=self._palette_switch_delay,
                 screen_size=screen_size,
                 monitors=monitors,
+            )
+            module_logger.info(
+                "Paint plan built: %d color entr(y/ies), %d planned pixel(s).",
+                len(plan.color_entries),
+                plan.total_planned_pixels,
             )
 
             if (
