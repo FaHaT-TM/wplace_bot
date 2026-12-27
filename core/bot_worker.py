@@ -35,7 +35,10 @@ from .site_counter import SiteCounterReading, read_site_pixel_counter
 
 module_logger = logging.getLogger(__name__)
 
-MOUSE_CANCEL_THRESHOLD_PX: int = 10
+# Minimum cursor displacement (px) that counts as a user cancellation. Kept
+# at 15 px so the bot's own moveTo calls (which update the cancel baseline via
+# _sync_bot_mouse_pos) and minor cursor jitter never trigger a false cancel.
+MOUSE_CANCEL_THRESHOLD_PX: int = 15
 PALETTE_SWITCH_DELAY_SECONDS: float = 0.2
 PROGRESS_UPDATE_INTERVAL: int = 10
 BOT_STALL_SECONDS: float = 90.0
@@ -362,17 +365,18 @@ class BotWorker:
 
         self._generation += 1
         generation = self._generation
-        self._stop_event.clear()
+        # Reset ALL stop flags (stop_event, mouse_moved, stopped_by_user,
+        # mouse-cancel baseline) so the new run starts clean and never
+        # inherits a stale cancel from the previous emergency stop.
+        self.reset_stop_state()
         self.is_running = True
-        self.stopped_by_user = False
-        self.mouse_moved = False
         self._last_progress_monotonic = time.monotonic()
         # The mouse-movement-cancel baseline is captured in the worker thread
         # (see _bot_worker), NOT here: self._get_mouse().position() is a
         # blocking call, and start_bot runs on the Tkinter main thread via
         # enable_start_button -> _execute_bot_start. A blocked position() would
         # freeze the UI (no "Analysis completed successfully", no bot start).
-        self.last_bot_mouse_pos = None
+        # (reset_stop_state already set last_bot_mouse_pos = None.)
         self.thread = threading.Thread(
             target=self._bot_worker,
             args=(message_queue, config, generation),
@@ -445,6 +449,25 @@ class BotWorker:
         self._generation += 1
         self._stop_event.set()
 
+    def reset_stop_state(self) -> None:
+        """Clear ALL stop flags so a new run starts from a clean slate.
+
+        Called at the very start of a new run (before the worker thread is
+        started and before reanalysis) so stale flags from a previous
+        emergency stop (Stop button / ESC / mouse-move cancel) can never
+        make the new run cancel itself instantly. ``start_bot`` also calls
+        this right before spawning the thread; the control tab calls it at
+        the beginning of ``_launch_run`` so the flags are clean even during
+        the reanalysis window.
+        """
+        self._cancel_watchdog()
+        self._stop_event.clear()
+        self.mouse_moved = False
+        self.stopped_by_user = False
+        # Reset the mouse-cancel baseline so the new run captures a fresh
+        # baseline inside its own paint loop (cancel disabled until then).
+        self.last_bot_mouse_pos = None
+
     def _should_stop(self) -> bool:
         """Check whether execution was halted by Emergency Stop, flag, or superseded."""
         my_gen = getattr(self._tls, "generation", None)
@@ -475,10 +498,16 @@ class BotWorker:
         )
 
         if moved and not self.mouse_moved:
-            self.mouse_moved = True
-            self.is_running = False
-            self._stop_event.set()
-            self.logger.info("User mouse movement detected - canceling bot")
+            # Only set the cancel flags if THIS thread is still the active
+            # run. A superseded/old worker thread lingering in the background
+            # must never flip mouse_moved / is_running / stop_event for the
+            # new run (it would make the new run cancel itself instantly).
+            my_gen = getattr(self._tls, "generation", None)
+            if my_gen is None or self._generation == my_gen:
+                self.mouse_moved = True
+                self.is_running = False
+                self._stop_event.set()
+                self.logger.info("User mouse movement detected - canceling bot")
 
         return moved
 

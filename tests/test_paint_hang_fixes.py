@@ -240,6 +240,9 @@ class _FakeStatusLabel:
         if "text" in kw:
             self.text = kw["text"]
 
+    def cget(self, _key: str) -> str | None:
+        return self.text
+
 
 class _Root:
     def after(self, _ms: int, _cb: Any) -> int:
@@ -345,6 +348,11 @@ def _make_control_tab(monkeypatch: pytest.MonkeyPatch) -> Any:
     tab.main_window = types.SimpleNamespace(
         is_running=True, root=_Root(), bot_worker=_Worker()
     )
+    # data_manager stub for refresh_session_status (called by finish handlers).
+    tab.data_manager = types.SimpleNamespace(
+        has_resumable_progress=lambda: False,
+        get_progress_summary=lambda: {"painted": 0, "total_grid": 0},
+    )
     return tab
 
 
@@ -396,7 +404,12 @@ def test_start_ui_poll_resets_to_zero_and_schedules(monkeypatch: pytest.MonkeyPa
 
 
 def test_stop_bot_sets_stopping_status_and_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``_stop_bot`` sets the worker stop event and shows 'Stopping...' immediately."""
+    """``_stop_bot`` sets the worker stop event and shows 'Stopped' immediately.
+
+    The status must NOT stay on "Stopping..." (it would get stuck forever if
+    the worker's completion message is dropped as stale). It is set to
+    "Stopped" right away; the worker's finished handler may refine it.
+    """
     tab = _make_control_tab(monkeypatch)
 
     class _BotWorker:
@@ -434,7 +447,150 @@ def test_stop_bot_sets_stopping_status_and_event(monkeypatch: pytest.MonkeyPatch
     tab._stop_bot()
 
     assert getattr(bot_worker, "_stop_event_set", False) is True
-    assert tab.status_label.text == "Stopping..."
+    # Status is set to "Stopped" immediately (not left stuck on "Stopping...").
+    assert tab.status_label.text == "Stopped"
+
+
+# ---------------------------------------------------------------------------
+# Fix (v1.0.27): state reset on new start + Stopping... completion
+# ---------------------------------------------------------------------------
+
+
+def test_reset_stop_state_clears_all_flags() -> None:
+    """``reset_stop_state`` clears stop_event, mouse_moved, stopped_by_user, baseline."""
+    worker = _make_worker()
+    worker._stop_event.set()
+    worker.mouse_moved = True
+    worker.stopped_by_user = True
+    worker.last_bot_mouse_pos = types.SimpleNamespace(x=1, y=2)
+    worker.is_running = True
+
+    worker.reset_stop_state()
+
+    assert worker._stop_event.is_set() is False
+    assert worker.mouse_moved is False
+    assert worker.stopped_by_user is False
+    assert worker.last_bot_mouse_pos is None
+
+
+def test_start_bot_after_stop_clears_flags() -> None:
+    """A new ``start_bot`` after an emergency stop must not inherit stale flags."""
+    worker = _make_worker()
+    worker.stop_bot()
+    assert worker._stop_event.is_set() is True
+    assert worker.mouse_moved is False
+
+    worker.start_bot(
+        queue.Queue(),
+        {
+            "enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+            "pixel_limit": 1,
+            "tolerance": 1,
+            "delay": 0,
+        },
+    )
+    # start_bot clears the stop flags synchronously before spawning the thread.
+    assert worker._stop_event.is_set() is False
+    assert worker.mouse_moved is False
+    assert worker.is_running is True
+    if worker.thread is not None:
+        worker.thread.join(timeout=5.0)
+
+
+def test_launch_run_resets_stop_state_before_supersede(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_launch_run`` must call ``reset_stop_state`` before ``supersede``."""
+    tab = _make_control_tab(monkeypatch)
+
+    calls: list[str] = []
+
+    class _RecordingWorker:
+        _generation = 0
+
+        def reset_stop_state(self) -> None:
+            calls.append("reset")
+
+        def supersede(self) -> None:
+            calls.append("supersede")
+            self._generation = 1
+
+        def start_bot(self, *_a: Any, **_kw: Any) -> None:
+            calls.append("start")
+
+    tab.bot_worker = _RecordingWorker()
+    tab.main_window = types.SimpleNamespace(
+        is_running=True,
+        root=_Root(),
+        bot_worker=_RecordingWorker(),
+        analysis_worker=None,
+        save_user_settings=lambda: None,
+    )
+    tab.reanalyze_var = types.SimpleNamespace(get=lambda: False)
+    tab.data_manager = types.SimpleNamespace(has_analysis_data=lambda: True)
+    tab._validate_pixel_limit_for_start = lambda: 100
+    tab._prepare_bot_start = lambda *, dry_run: None
+    tab._execute_bot_start = lambda *, dry_run: None
+    tab.log_message = lambda _m: None
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=True)
+
+    assert calls and calls[0] == "reset", f"reset_stop_state must run first: {calls}"
+    assert "supersede" in calls
+
+
+def test_on_bot_worker_finished_resets_stuck_stopping_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker's ``finally`` safety net must clear a stuck "Stopping..." status."""
+    tab = _make_control_tab(monkeypatch)
+    # Simulate the stuck status left by an emergency stop whose bot_complete
+    # was dropped as stale.
+    tab.status_label.configure(text="Stopping...")
+    tab.main_window.is_running = True
+
+    tab.on_bot_worker_finished(generation=None)
+
+    assert tab.status_label.text == "Stopped"
+
+
+def test_on_bot_worker_finished_preserves_specific_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A specific completion status must NOT be clobbered by the safety net."""
+    tab = _make_control_tab(monkeypatch)
+    tab.status_label.configure(text="Stopped by user (42 pixels)")
+    tab.main_window.is_running = True
+
+    tab.on_bot_worker_finished(generation=None)
+
+    assert tab.status_label.text == "Stopped by user (42 pixels)"
+
+
+def test_check_mouse_movement_does_not_cancel_when_superseded() -> None:
+    """A superseded worker must not set cancel flags for the new run."""
+    mouse = _FakeMouse()
+    worker = _make_worker(mouse)
+    # This thread is superseded: its TLS generation differs from the active one.
+    worker._tls.generation = 1
+    worker._generation = 2
+    worker.last_bot_mouse_pos = types.SimpleNamespace(x=100, y=100)
+    # Mouse far from the baseline.
+    mouse._pos = types.SimpleNamespace(x=999, y=999)
+
+    moved = worker._check_mouse_movement()
+
+    assert moved is True
+    # ...but the cancel flags must NOT be set (superseded run).
+    assert worker.mouse_moved is False
+    assert worker._stop_event.is_set() is False
+
+
+def test_mouse_cancel_threshold_is_at_least_15() -> None:
+    """The mouse-cancel threshold must be >= 15 px to avoid false cancels."""
+    from core.bot_worker import MOUSE_CANCEL_THRESHOLD_PX
+
+    assert MOUSE_CANCEL_THRESHOLD_PX >= 15
 
 
 def _drain(q: queue.Queue[dict[str, Any]]) -> list[dict[str, Any]]:

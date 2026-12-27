@@ -809,6 +809,14 @@ class ControlTab:
         if self._validate_pixel_limit_for_start() is None:
             return
 
+        # Reset ALL stop flags at the very start of a new run (before the
+        # worker thread is started and before reanalysis) so a stale cancel
+        # from a previous emergency stop (Stop / ESG / mouse-move) can never
+        # make this run cancel itself instantly at startup.
+        reset_stop_fn = getattr(self.bot_worker, "reset_stop_state", None)
+        if callable(reset_stop_fn):
+            reset_stop_fn()
+
         # Supersede any still-running previous bot run immediately so its
         # late messages (e.g. a delayed bot_complete) cannot clear the
         # pending state of this new run.
@@ -899,8 +907,13 @@ class ControlTab:
         # Stop the UI poll (the worker is stopping; do not keep refreshing).
         self._stop_ui_poll()
 
-        # Reflect the requested stop immediately on the UI.
-        self.status_label.configure(text="Stopping...")
+        # Reflect the requested stop immediately on the UI. The status must
+        # NOT stay on "Stopping..." — if the worker's completion message is
+        # dropped (superseded generation) the UI would otherwise be stuck on
+        # "Stopping..." forever. Set "Stopped" now; the worker's
+        # bot_complete/bot_worker_finished handlers may refine it to a more
+        # specific "Stopped by user (N pixels)" when they fire.
+        self.status_label.configure(text="Stopped")
 
         # Reset the UI immediately on the main thread. A worker thread stuck in
         # a blocking call cannot be interrupted, so we must not wait for it to
@@ -920,10 +933,9 @@ class ControlTab:
         if getattr(self, "progress_var", None) is not None:
             self.progress_var.set(0.0)
 
-        # Status stays "Stopping..." until the worker's completion/finished
-        # handlers (on_bot_complete / on_bot_worker_finished) set the final
-        # "Stopped by user" status. Do not overwrite it here: the worker may
-        # still be mid-loop and will report its final tally shortly.
+        # Status is already "Stopped" (set above). Log the reason for the stop;
+        # the worker's completion/finished handlers may refine the status to a
+        # more specific "Stopped by user (N pixels)" when they fire.
         if was_pending_analysis:
             self.log_message("Operation canceled by user before painting started.")
         else:
@@ -1345,6 +1357,20 @@ class ControlTab:
         self.refresh_session_status()
         self._reset_progress_bar()
         self._stop_ui_poll()
+
+        # Safety net for the status: if the run was stopped via _stop_bot and
+        # its bot_complete was dropped as stale (superseded generation), the
+        # status may still read "Stopping...". The worker's ``finally`` must
+        # guarantee the UI never stays stuck on "Stopping..." — reset it to
+        # "Stopped" here (only if it is the stuck value, so a more specific
+        # completion status set by on_bot_complete/on_bot_error is preserved).
+        if self.status_label is not None:
+            try:
+                current_text = self.status_label.cget("text")
+                if current_text and "Stopping" in str(current_text):
+                    self.status_label.configure(text="Stopped")
+            except Exception:
+                logger.debug("Failed to reset stuck 'Stopping...' status", exc_info=True)
 
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""
