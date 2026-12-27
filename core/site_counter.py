@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -76,6 +77,13 @@ MAX_VALID_COUNTER_VALUE: int = 50000
 # (bot worker / manual sync) forever, freezing the UI at "Reading screen..."
 # and preventing Stop from resetting state.
 OCR_TIMEOUT_SECONDS: float = 20.0
+
+# Hard overall budget for a full counter read (all candidate regions). A
+# per-call capture/OCR timeout bounds each individual call, but this deadline
+# guarantees the whole read returns within a bounded time even if many
+# candidates each consume their individual budget, so the sync UI can never
+# stay stuck on "Reading screen..." indefinitely.
+SITE_COUNTER_TIMEOUT_SECONDS: float = 90.0
 
 _COUNTER_SLASH_RE = re.compile(r"(\d{1,5})\s*/\s*(\d{1,5})")
 
@@ -433,7 +441,8 @@ def _try_winocr(img_rgb: np.ndarray) -> str | None:
     padded = cv2.copyMakeBorder(
         upscaled, 24, 24, 24, 24, cv2.BORDER_REPLICATE
     )
-    for variant in (padded, 255 - padded):
+    logger.info("Site counter OCR: using winocr (native Windows OCR) fallback.")
+    for variant_idx, variant in enumerate((padded, 255 - padded)):
         try:
             pil_img = Image.fromarray(variant)
             res = _run_with_timeout(
@@ -441,15 +450,25 @@ def _try_winocr(img_rgb: np.ndarray) -> str | None:
                 timeout=OCR_TIMEOUT_SECONDS,
             )
             text = str(getattr(res, "text", "") or "").strip()
+            logger.info(
+                "Site counter OCR: winocr variant %d raw text = %r",
+                variant_idx,
+                text,
+            )
             if parse_counter_text(text) is not None:
                 return text
         except TimeoutError:
             logger.warning(
-                "winocr recognition timed out; skipping OCR fallback for this crop."
+                "Site counter OCR: winocr variant %d timed out after %.0fs; "
+                "skipping OCR fallback for this crop.",
+                variant_idx,
+                OCR_TIMEOUT_SECONDS,
             )
             return None
-        except Exception:
-            logger.debug("winocr recognition pass failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - OCR fallback must not crash sync
+            logger.warning(
+                "Site counter OCR: winocr variant %d failed: %s", variant_idx, exc
+            )
     return None
 
 
@@ -495,12 +514,18 @@ def recognize_counter_image(
             candidates.append((is_valid_pair, avg_score, text))
 
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    logger.info(
+        "Site counter OCR: cv2 (OpenCV) candidates = %s",
+        [(c[2], round(c[1], 3), c[0]) for c in candidates],
+    )
     if candidates and candidates[0][0] and candidates[0][1] >= 0.78:
+        logger.info("Site counter OCR: cv2 recognized %r.", candidates[0][2])
         return candidates[0][2]
 
     if allow_winocr and img_rgb.ndim == 3:
         win_text = _try_winocr(img_rgb)
         if win_text:
+            logger.info("Site counter OCR: winocr recognized %r.", win_text)
             return win_text
 
     if not candidates:
@@ -623,20 +648,45 @@ def read_site_pixel_counter(
     debug_image_path: str | None = DEFAULT_COUNTER_DEBUG_IMAGE,
     allow_winocr: bool = True,
 ) -> SiteCounterReading | None:
-    """Capture and parse the on-screen wplace.live pixel counter across preset regions."""
+    """Capture and parse the on-screen wplace.live pixel counter across preset regions.
+
+    Every stage is logged at INFO level (visible in the Log widget) so the exact
+    step where a sync stalls is identifiable. A hard overall deadline
+    (``SITE_COUNTER_TIMEOUT_SECONDS``) is checked between candidate regions so a
+    stalled capture/OCR can never hang the caller indefinitely.
+    """
+    started = time.monotonic()
     try:
         active_capturer: ScreenCapturer = (
             capturer if capturer is not None else PyAutoGUIScreenCapturer()
         )
         monitors_fn = getattr(active_capturer, "monitors", None)
-        monitors: Sequence[MonitorInfo] | None = (
-            monitors_fn() if callable(monitors_fn) else detect_monitors()
+        monitors: Sequence[MonitorInfo] | None = None
+        try:
+            monitors = monitors_fn() if callable(monitors_fn) else detect_monitors()
+        except Exception as exc:  # noqa: BLE001 - monitor enumeration must not hang
+            logger.warning(
+                "Site counter sync (%s): monitor enumeration failed: %s", phase, exc
+            )
+            monitors = None
+        screen_size: tuple[int, int] | None = None
+        if monitors is None:
+            try:
+                screen_size = active_capturer.screen_size()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Site counter sync (%s): screen size query failed: %s", phase, exc
+                )
+        logger.info(
+            "Site counter sync (phase=%s): monitors=%s screen_size=%s",
+            phase,
+            len(monitors) if monitors else 0,
+            screen_size,
         )
-        screen_size: tuple[int, int] | None = (
-            None if monitors else active_capturer.screen_size()
+    except Exception as exc:  # noqa: BLE001 - never let setup hang the caller
+        logger.warning(
+            "Site counter sync (%s): capture setup failed: %s", phase, exc
         )
-    except (CaptureError, ImportError, KeyError, OSError, RuntimeError) as exc:
-        logger.debug("Display capture unavailable for site counter sync: %s", exc)
         return None
 
     preferred_mon = _preferred_monitor_number(data_manager)
@@ -655,8 +705,15 @@ def read_site_pixel_counter(
     )
 
     for label, base_rect in candidates:
+        if time.monotonic() - started > SITE_COUNTER_TIMEOUT_SECONDS:
+            logger.warning(
+                "Site counter sync (%s): exceeded %.0fs deadline; stopping.",
+                phase,
+                SITE_COUNTER_TIMEOUT_SECONDS,
+            )
+            return None
         if monitors and not is_region_covered_by_monitors(base_rect, monitors):
-            logger.debug("Site counter: skip %s (outside monitor bounds).", label)
+            logger.info("Site counter: skip %s (outside monitor bounds).", label)
             continue
         if (
             not monitors
@@ -668,7 +725,7 @@ def read_site_pixel_counter(
                 or base_rect[1] + base_rect[3] > screen_size[1]
             )
         ):
-            logger.debug("Site counter: skip %s (outside screen bounds).", label)
+            logger.info("Site counter: skip %s (outside screen bounds).", label)
             continue
 
         padded_rect = _expand_rect_within_monitors(base_rect, monitors, screen_size)
@@ -677,7 +734,13 @@ def read_site_pixel_counter(
             rects_to_try.append(padded_rect)
 
         for try_rect in rects_to_try:
-            logger.debug("Site counter: capturing %s region %s...", label, try_rect)
+            logger.info(
+                "Site counter: capturing %s region %s (w=%d h=%d)...",
+                label,
+                try_rect,
+                try_rect[2],
+                try_rect[3],
+            )
             try:
                 crop_rgb = get_screen(
                     try_rect,
@@ -685,16 +748,27 @@ def read_site_pixel_counter(
                     min_dimension=MIN_COUNTER_DIMENSION,
                 )
             except (CaptureError, RegionError, OSError, RuntimeError) as exc:
-                logger.debug(
+                logger.warning(
                     "Site counter: capture failed for %s (%s); trying next.",
                     try_rect,
                     exc,
                 )
                 continue
 
-            logger.debug("Site counter: captured %s; recognizing text...", try_rect)
-            raw_text = recognize_counter_image(crop_rgb, allow_winocr=allow_winocr)
-            logger.debug("Site counter: OCR raw text for %s = %r", try_rect, raw_text)
+            logger.info(
+                "Site counter: captured %s (%dx%d); recognizing text...",
+                try_rect,
+                crop_rgb.shape[1],
+                crop_rgb.shape[0],
+            )
+            try:
+                raw_text = recognize_counter_image(crop_rgb, allow_winocr=allow_winocr)
+            except Exception as exc:  # noqa: BLE001 - OCR failure must not hang
+                logger.warning(
+                    "Site counter: OCR failed for %s: %s", try_rect, exc
+                )
+                continue
+            logger.info("Site counter: OCR raw text for %s = %r", try_rect, raw_text)
             parsed = parse_counter_text(raw_text)
             if parsed is not None:
                 available, maximum = parsed
@@ -724,6 +798,12 @@ def read_site_pixel_counter(
                     source_label=label,
                     region=try_rect,
                 )
+            else:
+                logger.info(
+                    "Site counter: parsed text %r did not match X/Y for %s.",
+                    raw_text,
+                    try_rect,
+                )
 
-    logger.debug("No valid X/Y pixel counter detected on screen (phase=%s).", phase)
+    logger.info("No valid X/Y pixel counter detected on screen (phase=%s).", phase)
     return None

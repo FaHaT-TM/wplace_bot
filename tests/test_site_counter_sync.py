@@ -864,6 +864,61 @@ def test_control_tab_execute_bot_start_passes_auto_sync_setting(
     assert captured["settings"]["auto_sync_site_limit"] is False
 
 
+def test_control_tab_sync_worker_hard_timeout_resets_flag_and_reports_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hung read_site_pixel_counter must not leave the sync stuck forever.
+
+    Even if the internal read stalls past every per-call timeout, the worker's
+    hard backstop timeout abandons it, clears ``_sync_in_progress``, and
+    enqueues an error so the UI can recover instead of staying on
+    \"Reading screen...\".
+    """
+    _install_fake_tkinter(monkeypatch)
+    control_mod = importlib.import_module("gui.tabs.control_tab")
+
+    # Shrink the hard backstop so the test finishes quickly.
+    monkeypatch.setattr(control_mod, "SITE_COUNTER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(control_mod, "SITE_COUNTER_SYNC_BACKSTOP_SECONDS", 0.3)
+
+    def _hang(*_args: Any, **_kwargs: Any) -> Any:
+        # Simulate a read that never returns (deadlock / stuck OCR).
+        time.sleep(5.0)
+        return None
+
+    monkeypatch.setattr(control_mod, "read_site_pixel_counter", _hang)
+
+    tab = control_mod.ControlTab.__new__(control_mod.ControlTab)
+    msg_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    tab.message_queue = msg_q
+    tab.data_manager = types.SimpleNamespace()
+    tab._sync_in_progress = False
+    tab.site_sync_label = types.SimpleNamespace(
+        config=lambda **_kw: None, configure=lambda **_kw: None
+    )
+    tab.log_message = lambda _msg: None
+
+    tab.request_site_limit_sync(phase="manual")
+    assert tab._sync_in_progress is True
+
+    # Wait for the worker to hit the hard backstop and enqueue its result.
+    deadline = time.monotonic() + 3.0
+    result: dict[str, Any] | None = None
+    while time.monotonic() < deadline:
+        try:
+            result = msg_q.get(timeout=0.05)
+            break
+        except queue.Empty:
+            continue
+
+    assert result is not None
+    assert result["type"] == "site_limit_synced"
+    assert result["reading"] is None
+    assert "timed out" in str(result.get("error", "")).lower()
+    # The in-progress flag must be cleared so a later sync/stop is not blocked.
+    assert tab._sync_in_progress is False
+
+
 def test_control_tab_stop_bot_gates_stopped_sync_on_auto_sync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
