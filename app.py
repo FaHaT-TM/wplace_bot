@@ -635,6 +635,20 @@ class PlaceBotGUI:
         self.logger.bot_error(message["error"])
         self.update_status(f"Bot error: {message['error']}", "error")
 
+    def _handle_bot_worker_finished(self, message: dict[str, Any]) -> None:
+        """Handle the worker's guaranteed ``finally`` reset message.
+
+        Safety net: the worker enqueues this after every run so the UI is
+        restored even if the matching bot_complete/bot_error was lost or the
+        worker died from a non-Exception BaseException. Stale generations are
+        dropped.
+        """
+        generation = message.get("generation")
+        if generation is not None and generation != self.bot_worker._generation:
+            return  # stale reset from a superseded bot run
+        if self.control_tab:
+            self.control_tab.on_bot_worker_finished(generation)
+
     def _handle_dry_run_complete(self, message: dict[str, Any]) -> None:
         """Handle Dry-Run completion message on the Tkinter main thread."""
         generation = message.get("generation")
@@ -716,6 +730,7 @@ class PlaceBotGUI:
             "progress": self._handle_progress,
             "bot_complete": self._handle_bot_complete,
             "bot_error": self._handle_bot_error,
+            "bot_worker_finished": self._handle_bot_worker_finished,
             "dry_run_complete": self._handle_dry_run_complete,
             "site_limit_synced": self._handle_site_limit_synced,
         }

@@ -327,19 +327,16 @@ def test_cross_monitor_canvas_on_left_hidpi_and_palette_on_right_monitor(
 
     bot = BotWorker(dm, mouse_controller=MultiMonitorMouse(), palette_switch_delay=0.0)
     bot_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    bot.start_bot(
-        bot_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
-    )
+    bot.start_bot(bot_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert bot.thread is not None
     bot.thread.join(timeout=2.0)
 
     messages: list[dict[str, Any]] = []
     while not bot_queue.empty():
         messages.append(bot_queue.get_nowait())
-    bot_msg = messages[-1]
-    assert bot_msg["type"] == "bot_complete"
+    # The worker may enqueue a trailing bot_worker_finished safety-net message
+    # after bot_complete, so locate bot_complete rather than assuming it is last.
+    bot_msg = next(m for m in messages if m["type"] == "bot_complete")
     assert bot_msg["total_painted"] == 1
     # Clicked swatch on right Monitor 3 (2150, 830), then pixel on left Monitor 2 (-1400, 160)!
     assert clicks == [(2150, 830), (-1400, 160)]
@@ -382,11 +379,7 @@ def test_bot_worker_aborts_when_secondary_monitor_is_disconnected(
 
     bot = BotWorker(dm, mouse_controller=SingleMonitorMouse(), palette_switch_delay=0.0)
     bot_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    bot.start_bot(
-        bot_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
-    )
+    bot.start_bot(bot_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert bot.thread is not None
     bot.thread.join(timeout=2.0)
 

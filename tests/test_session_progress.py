@@ -85,7 +85,7 @@ def test_stop_or_limit_persists_progress_and_next_run_skips_painted_pixels(
         dm, mouse_controller=_make_stub_mouse(clicks_run1), palette_switch_delay=0.0
     )
     q1: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker1.start_bot(q1, red_list, {"pixel_limit": 4, "tolerance": 1, "delay": 0})
+    worker1.start_bot(q1, {"enabled_colors": red_list, "pixel_limit": 4, "tolerance": 1, "delay": 0})
     assert worker1.thread is not None
     worker1.thread.join(timeout=2.0)
 
@@ -106,7 +106,7 @@ def test_stop_or_limit_persists_progress_and_next_run_skips_painted_pixels(
         dm, mouse_controller=_make_stub_mouse(clicks_run2), palette_switch_delay=0.0
     )
     q2: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker2.start_bot(q2, red_list, {"pixel_limit": 10, "tolerance": 1, "delay": 0})
+    worker2.start_bot(q2, {"enabled_colors": red_list, "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert worker2.thread is not None
     worker2.thread.join(timeout=2.0)
 
@@ -166,7 +166,7 @@ def test_application_restart_restores_session_and_resumes_exact_remaining_pixels
         palette_switch_delay=0.0,
     )
     q1: queue.Queue[dict[str, Any]] = queue.Queue()
-    w1.start_bot(q1, colors, {"pixel_limit": 4, "tolerance": 1, "delay": 0})
+    w1.start_bot(q1, {"enabled_colors": colors, "pixel_limit": 4, "tolerance": 1, "delay": 0})
     assert w1.thread is not None
     w1.thread.join(timeout=2.0)
 
@@ -187,7 +187,7 @@ def test_application_restart_restores_session_and_resumes_exact_remaining_pixels
         palette_switch_delay=0.0,
     )
     q2: queue.Queue[dict[str, Any]] = queue.Queue()
-    w2.start_bot(q2, colors, {"pixel_limit": 10, "tolerance": 1, "delay": 0})
+    w2.start_bot(q2, {"enabled_colors": colors, "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert w2.thread is not None
     w2.thread.join(timeout=2.0)
 
@@ -234,7 +234,7 @@ def test_region_change_invalidates_stale_progress_and_unplugged_monitor_blocks_r
         palette_switch_delay=0.0,
     )
     q1: queue.Queue[dict[str, Any]] = queue.Queue()
-    w1.start_bot(q1, red_list, {"pixel_limit": 1, "tolerance": 1, "delay": 0})
+    w1.start_bot(q1, {"enabled_colors": red_list, "pixel_limit": 1, "tolerance": 1, "delay": 0})
     assert w1.thread is not None
     w1.thread.join(timeout=2.0)
     assert len(dm.painted_positions) == 1
@@ -253,9 +253,7 @@ def test_region_change_invalidates_stale_progress_and_unplugged_monitor_blocks_r
         palette_switch_delay=0.0,
     )
     q_err: queue.Queue[dict[str, Any]] = queue.Queue()
-    w_unplugged.start_bot(
-        q_err, red_list, {"pixel_limit": 5, "tolerance": 1, "delay": 0}
-    )
+    w_unplugged.start_bot(q_err, {"enabled_colors": red_list, "pixel_limit": 5, "tolerance": 1, "delay": 0})
     assert w_unplugged.thread is not None
     w_unplugged.thread.join(timeout=2.0)
 
@@ -312,8 +310,8 @@ def test_corrupted_progress_file_loads_cleanly_and_dry_run_preserves_progress(
     q_dry: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         q_dry,
-        red_list,
         {
+            "enabled_colors": red_list,
             "pixel_limit": 10,
             "tolerance": 1,
             "delay": 15,
@@ -504,7 +502,7 @@ def test_control_tab_resume_bypasses_reanalysis_and_reset_clears_session(
     tab.log_text = DummyWidget()
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
-        start_bot=lambda q, colors, settings: started_settings.append(settings),
+        start_bot=lambda q, config: started_settings.append(config),
         stop_bot=lambda: None,
         supersede=lambda: None,
         thread=None,

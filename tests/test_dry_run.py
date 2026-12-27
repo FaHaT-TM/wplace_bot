@@ -252,20 +252,7 @@ def test_bot_worker_dry_run_moves_cursor_without_ever_clicking(tmp_path: Path) -
     worker = BotWorker(dm, mouse_controller=mouse, palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
 
-    worker.start_bot(
-        msg_queue,
-        [
-            {"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False},
-            {"id": 64, "name": "White", "rgb": [255, 255, 255], "premium": False},
-        ],
-        {
-            "pixel_limit": 100,
-            "tolerance": 1,
-            "delay": 0,
-            "dry_run": True,
-            "diff_output_path": str(diff_path),
-        },
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [ {"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}, {"id": 64, "name": "White", "rgb": [255, 255, 255], "premium": False}, ],  "pixel_limit": 100, "tolerance": 1, "delay": 0, "dry_run": True, "diff_output_path": str(diff_path) })
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
 
@@ -344,17 +331,7 @@ def test_bot_worker_dry_run_completes_before_site_counter_sync(
     monkeypatch.setattr(worker, "_sync_site_counter", _hanging_sync)
 
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {
-            "pixel_limit": 10,
-            "tolerance": 1,
-            "delay": 0,
-            "dry_run": True,
-            "diff_output_path": str(diff_path),
-        },
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],  "pixel_limit": 10, "tolerance": 1, "delay": 0, "dry_run": True, "diff_output_path": str(diff_path) })
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
 
@@ -416,17 +393,7 @@ def test_bot_worker_dry_run_stops_immediately_on_user_mouse_move(tmp_path: Path)
     mouse = UserInterruptingMouse()
     worker = BotWorker(dm, mouse_controller=mouse, palette_switch_delay=0.0)
     q: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        q,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {
-            "pixel_limit": 10,
-            "tolerance": 1,
-            "delay": 0,
-            "dry_run": True,
-            "diff_output_path": str(tmp_path / "cancel_diff.png"),
-        },
-    )
+    worker.start_bot(q, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],  "pixel_limit": 10, "tolerance": 1, "delay": 0, "dry_run": True, "diff_output_path": str(tmp_path / "cancel_diff.png") })
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
 
@@ -607,7 +574,7 @@ def test_control_tab_and_preview_tab_dry_run_ui_workflow(
     tab.log_text = DummyWidget()
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
-        start_bot=lambda q, colors, settings: started_calls.append(settings),
+        start_bot=lambda q, config: started_calls.append(config),
         stop_bot=lambda: None,
         supersede=lambda: None,
         thread=None,

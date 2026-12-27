@@ -247,11 +247,7 @@ def test_bot_worker_paints_above_1000_up_to_5000_limit() -> None:
     msg_queue: queue.Queue[dict] = queue.Queue()
     enabled_colors = [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}]
 
-    worker.start_bot(
-        msg_queue,
-        enabled_colors,
-        {"pixel_limit": 1500, "tolerance": 5, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": enabled_colors, "pixel_limit": 1500, "tolerance": 5, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=5.0)
     assert not worker.thread.is_alive()
@@ -278,11 +274,7 @@ def test_bot_worker_accepts_exact_5000_limit() -> None:
     msg_queue: queue.Queue[dict] = queue.Queue()
     enabled_colors = [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}]
 
-    worker.start_bot(
-        msg_queue,
-        enabled_colors,
-        {"pixel_limit": 5000, "tolerance": 5, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": enabled_colors, "pixel_limit": 5000, "tolerance": 5, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=5.0)
     assert not worker.thread.is_alive()
@@ -308,11 +300,7 @@ def test_bot_worker_rejects_limit_above_5000() -> None:
     msg_queue: queue.Queue[dict] = queue.Queue()
     enabled_colors = [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}]
 
-    worker.start_bot(
-        msg_queue,
-        enabled_colors,
-        {"pixel_limit": 5001, "tolerance": 5, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": enabled_colors, "pixel_limit": 5001, "tolerance": 5, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 
@@ -343,11 +331,7 @@ def test_bot_worker_emergency_stop_halts_immediately_with_high_limit() -> None:
     msg_queue: queue.Queue[dict] = queue.Queue()
     enabled_colors = [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}]
 
-    worker.start_bot(
-        msg_queue,
-        enabled_colors,
-        {"pixel_limit": 5000, "tolerance": 5, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": enabled_colors, "pixel_limit": 5000, "tolerance": 5, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 
@@ -454,7 +438,7 @@ def test_control_tab_entry_accepts_values_above_1000_up_to_5000_and_rejects_abov
     tab.data_manager = types.SimpleNamespace(has_analysis_data=lambda: True)
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
-        start_bot=lambda q, colors, settings: started_settings.append(settings),
+        start_bot=lambda q, config: started_settings.append(config),
         supersede=lambda: None,
     )
     tab.main_window = types.SimpleNamespace(

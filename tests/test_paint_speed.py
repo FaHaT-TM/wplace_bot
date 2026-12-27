@@ -115,17 +115,7 @@ def test_paint_mode_flows_through_bot_worker_live_painting(tmp_path: Path) -> No
     worker = BotWorker(dm, mouse_controller=mouse, palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
 
-    worker.start_bot(
-        msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {
-            "pixel_limit": 10,
-            "tolerance": 1,
-            "delay": 5,
-            "dry_run": False,
-            "paint_mode": "precise",
-        },
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],  "pixel_limit": 10, "tolerance": 1, "delay": 5, "dry_run": False, "paint_mode": "precise" })
     assert worker.thread is not None
     worker.thread.join(timeout=5.0)
 
@@ -178,11 +168,7 @@ def test_paint_mode_falls_back_to_default_when_missing(tmp_path: Path) -> None:
     mouse = FakeMouse()
     worker = BotWorker(dm, mouse_controller=mouse, palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "dry_run": False},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0, "dry_run": False})
     assert worker.thread is not None
     worker.thread.join(timeout=5.0)
     assert worker._paint_mode.id == "balanced"

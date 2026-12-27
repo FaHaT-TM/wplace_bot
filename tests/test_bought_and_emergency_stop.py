@@ -310,8 +310,7 @@ def test_bot_worker_skips_unbought_premium_colors_defense_in_depth(
 
     worker.start_bot(
         msg_queue,
-        [free_red, unbought_gray, bought_olive],
-        {"pixel_limit": 100, "tolerance": 1, "delay": 0},
+        {"enabled_colors": [free_red, unbought_gray, bought_olive], "pixel_limit": 100, "tolerance": 1, "delay": 0},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
@@ -360,8 +359,7 @@ def test_bot_worker_stop_bot_interrupts_long_delay_immediately() -> None:
     # 5000 ms delay per click! Without Event.wait, stopping would hang 5 full seconds.
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 5000},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 5000},
     )
     assert first_canvas_clicked.wait(timeout=1.0)
     worker.stop_bot()
@@ -415,8 +413,7 @@ def test_bot_worker_detects_mouse_movement_even_during_click() -> None:
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
@@ -475,8 +472,7 @@ def test_bot_worker_does_not_false_cancel_on_coordinate_space_offset() -> None:
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
@@ -532,8 +528,7 @@ def test_bot_complete_enqueued_before_site_counter_sync(
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": True},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": True},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
@@ -573,8 +568,7 @@ def test_bot_worker_handles_failsafe_exception_as_emergency_stop() -> None:
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
@@ -622,7 +616,7 @@ def test_control_tab_stop_button_and_reanalyze_error_recovery(
     )
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
-        start_bot=lambda q, c, s: start_calls.append(s),
+        start_bot=lambda q, config: start_calls.append(config),
         stop_bot=lambda: stop_calls.__setitem__("bot", stop_calls["bot"] + 1),
         supersede=lambda: None,
     )
@@ -997,13 +991,12 @@ def test_bot_worker_paints_with_manual_override_when_site_counter_reports_zero(
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], 
             "pixel_limit": 10,
             "tolerance": 1,
             "delay": 0,
             "auto_sync_site_limit": True,
-            "manual_limit_override": True,
+            "manual_limit_override": True
         },
     )
     assert worker.thread is not None
@@ -1070,8 +1063,7 @@ def test_bot_worker_refuses_paint_without_manual_override_on_zero_counter(
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": True},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": True},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=5.0)
@@ -1151,7 +1143,7 @@ def test_execute_bot_start_resets_pending_start_flags_after_start(
     tab.paint_mode_var = types.SimpleNamespace(get=lambda: "Balanced")
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
-        start_bot=lambda q, colors, settings: started_settings.append(settings),
+        start_bot=lambda q, config: started_settings.append(config),
     )
     tab.main_window = types.SimpleNamespace(
         get_enabled_colors=lambda: [{"id": 7, "name": "Red", "rgb": [1, 2, 3]}],
@@ -1213,8 +1205,7 @@ def test_bot_complete_enqueued_before_checkpoint_flush(
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": False},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": False},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
@@ -1262,8 +1253,7 @@ def test_start_bot_does_not_call_mouse_position_on_main_thread(
     # if it were called on the main thread.
     worker.start_bot(
         msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": False},
+        {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0, "auto_sync_site_limit": False},
     )
     # start_bot returned successfully — position() was deferred to the worker.
     assert worker.thread is not None

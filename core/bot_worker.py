@@ -6,9 +6,10 @@ import logging
 import queue
 import threading
 import time
+import traceback
 import types
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from .image_io import save_rgb_image
 from .logger import get_logger
@@ -38,6 +39,44 @@ MOUSE_CANCEL_THRESHOLD_PX: int = 10
 PALETTE_SWITCH_DELAY_SECONDS: float = 0.2
 PROGRESS_UPDATE_INTERVAL: int = 10
 BOT_STALL_SECONDS: float = 90.0
+# Hard timeout for a single blocking mouse-backend call (backend init,
+# position() baseline). A hung ctypes/pyautogui call must be abandoned so the
+# worker can report the exact failing line instead of stalling forever.
+MOUSE_CALL_TIMEOUT_SECONDS: float = 15.0
+
+
+def _call_with_timeout(func: Callable[[], Any], timeout: float = MOUSE_CALL_TIMEOUT_SECONDS) -> Any:
+    """Run a potentially blocking call in a daemon thread with a hard timeout.
+
+    Returns the call's result, or raises ``TimeoutError`` if it exceeds
+    ``timeout``. Used for mouse-backend init/position calls that may hang on
+    first use (ctypes/pyautogui) — a hang there would otherwise stall the whole
+    painting worker with no visible log line.
+    """
+    result_holder: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            result_holder["value"] = func()
+        except BaseException as exc:  # noqa: BLE001 - propagate to caller
+            result_holder["error"] = exc
+
+    inner = threading.Thread(target=_runner, daemon=True)
+    inner.start()
+    inner.join(timeout=timeout)
+    if inner.is_alive():
+        raise TimeoutError(
+            f"mouse-backend call did not return within {timeout:.0f}s"
+        )
+    if "error" in result_holder:
+        raise result_holder["error"]
+    return result_holder.get("value")
+
+
+def _forced_log(logger: logging.Logger, message: str) -> None:
+    """Log to console (flush) and file so the exact worker step is visible."""
+    print(f"[BotWorker] {message}", flush=True)
+    logger.info(message)
 
 
 class MousePoint(Protocol):
@@ -62,6 +101,16 @@ class MouseController(Protocol):
 def _is_failsafe_exception(exc: BaseException) -> bool:
     """Detect PyAutoGUI FailSafeException without requiring eager pyautogui import."""
     return exc.__class__.__name__ == "FailSafeException"
+
+
+def _data_manager_color_bought(data_manager: Any, color: dict[str, Any]) -> bool:
+    """Fallback color-availability check against ``data_manager`` (pure data)."""
+    if not color.get("premium", False):
+        return True
+    checker = getattr(data_manager, "is_color_bought", None)
+    if callable(checker):
+        return bool(checker(color))
+    return bool(color.get("bought", False))
 
 
 class BotWorker:
@@ -237,10 +286,15 @@ class BotWorker:
     def start_bot(
         self,
         message_queue: queue.Queue[dict[str, Any]],
-        enabled_colors: list[dict[str, Any]],
-        settings: dict[str, Any],
+        config: dict[str, Any],
     ) -> None:
         """Start live painting or Dry-Run simulation in a daemon background thread.
+
+        ``config`` is a plain dict snapshotted on the Tkinter main thread by
+        ``ControlTab._execute_bot_start``. It contains every value the worker
+        needs (limits, speeds, regions, pixel map, color map). The worker
+        thread never reads CTk widgets / ``ctk.*Var`` — doing so from a
+        background thread causes a hard Tcl/Tk deadlock.
 
         A previously stuck run (thread still alive) is superseded by a fresh
         generation token instead of being silently ignored, so the UI can always
@@ -254,7 +308,7 @@ class BotWorker:
 
         self._cancel_watchdog()
         self._paint_mode = resolve_painting_mode(
-            settings.get("paint_mode", DEFAULT_PAINT_MODE_ID)
+            config.get("paint_mode", DEFAULT_PAINT_MODE_ID)
         )
         self._move_duration_s = self._paint_mode.move_duration_s
         # NOTE: mouse backend init/tuning is NOT done here (main thread).
@@ -278,7 +332,7 @@ class BotWorker:
         self.last_bot_mouse_pos = None
         self.thread = threading.Thread(
             target=self._bot_worker,
-            args=(message_queue, enabled_colors, settings, generation),
+            args=(message_queue, config, generation),
             daemon=True,
         )
         self.thread.start()
@@ -385,6 +439,41 @@ class BotWorker:
 
         return moved
 
+    def _ensure_mouse_baseline(self) -> None:
+        """Read the mouse-movement-cancel baseline lazily, with a hard timeout.
+
+        The baseline is read right before the first paint action (inside the
+        paint loop) rather than at the very start of the worker thread: a
+        blocking ``position()`` call before any visible log is the exact place
+        the painting thread used to stall silently. If the read times out or
+        fails, mouse-cancel is disabled (baseline stays ``None``) and painting
+        proceeds — the stall is logged and bounded instead of hanging forever.
+        """
+        if self.last_bot_mouse_pos is not None:
+            return
+        try:
+            _forced_log(module_logger, "reading mouse baseline position...")
+            pos = _call_with_timeout(self._get_mouse().position)
+            self.last_bot_mouse_pos = pos
+            _forced_log(
+                module_logger,
+                f"mouse baseline position = ({pos.x}, {pos.y}).",
+            )
+        except TimeoutError as exc:
+            _forced_log(
+                module_logger,
+                f"mouse baseline position() timed out: {exc}; "
+                "disabling move-to-cancel for this run.",
+            )
+            self.last_bot_mouse_pos = None
+        except Exception as exc:  # noqa: BLE001 - non-fatal: disable cancel
+            _forced_log(
+                module_logger,
+                f"mouse baseline position() failed: {exc}; "
+                "disabling move-to-cancel for this run.",
+            )
+            self.last_bot_mouse_pos = None
+
     def _sync_bot_mouse_pos(self, mouse: Any, x: int, y: int) -> None:
         """Record the ACTUAL cursor position as the movement-cancel baseline.
 
@@ -458,19 +547,30 @@ class BotWorker:
     def _run_dry_run_simulation(
         self,
         plan: PaintPlan,
-        settings: dict[str, Any],
+        config: dict[str, Any],
         message_queue: queue.Queue[dict[str, Any]],
         generation: int,
     ) -> None:
         """Render visual diff map and trace planned palette/canvas targets without clicking."""
+        # config takes priority; data_manager (pure data) is the fallback for
+        # tests/callers that pass a minimal config.
+        pixel_map = config.get("pixel_map")
+        if pixel_map is None:
+            pixel_map = getattr(self.data_manager, "pixel_map", None)
+        pixel_size = config.get("pixel_size")
+        if pixel_size is None:
+            pixel_size = getattr(self.data_manager, "pixel_size", None)
+        canvas_image_rgb = config.get("canvas_image_rgb")
+        if canvas_image_rgb is None:
+            canvas_image_rgb = getattr(self.data_manager, "canvas_image_rgb", None)
         diff_rgb = build_dry_run_diff_rgb(
             plan=plan,
-            pixel_map=self.data_manager.pixel_map,
-            pixel_size=int(self.data_manager.pixel_size or 10),
-            canvas_image_rgb=getattr(self.data_manager, "canvas_image_rgb", None),
+            pixel_map=cast("Any", pixel_map),
+            pixel_size=int(pixel_size or 10),
+            canvas_image_rgb=canvas_image_rgb,
         )
 
-        diff_output = settings.get("diff_output_path", DEFAULT_DRY_RUN_IMAGE)
+        diff_output = config.get("diff_output_path") or DEFAULT_DRY_RUN_IMAGE
         saved_diff_path: str | None = None
         if diff_output:
             try:
@@ -539,7 +639,7 @@ class BotWorker:
         self._sync_site_counter(
             end_phase,
             message_queue,
-            auto_sync_enabled=bool(settings.get("auto_sync_site_limit", False)),
+            auto_sync_enabled=bool(config.get("auto_sync_site_limit", False)),
             generation=generation,
         )
 
@@ -619,50 +719,66 @@ class BotWorker:
     def _bot_worker(
         self,
         message_queue: queue.Queue[dict[str, Any]],
-        enabled_colors: list[dict[str, Any]],
-        settings: dict[str, Any],
+        config: dict[str, Any],
         generation: int,
     ) -> None:
-        """Execute Dry-Run simulation or live painting loop in a background thread."""
+        """Execute Dry-Run simulation or live painting loop in a background thread.
+
+        Every value is taken from the ``config`` dict snapshotted on the main
+        thread — no CTk widget / ``ctk.*Var`` is touched here (that would deadlock
+        Tcl/Tk). Each start step is force-logged to console + file so the exact
+        blocking line is identifiable. The whole body is wrapped in
+        ``try ... except BaseException`` with a traceback and a ``finally`` that
+        enqueues a UI reset, so a hang/crash can never leave the UI stuck.
+        """
         total_pixels_painted = 0
-        is_dry_run = bool(settings.get("dry_run", False))
-        auto_sync_enabled = bool(settings.get("auto_sync_site_limit", False))
+        is_dry_run = bool(config.get("dry_run", False))
+        auto_sync_enabled = bool(config.get("auto_sync_site_limit", False))
         self._started_monotonic = time.monotonic()
         self._tls.generation = generation
         try:
-            module_logger.info(
-                "BotWorker: starting (dry_run=%s, auto_sync=%s, limit=%s).",
-                is_dry_run,
-                auto_sync_enabled,
-                settings.get("pixel_limit"),
+            _forced_log(
+                module_logger,
+                f"starting (dry_run={is_dry_run}, auto_sync={auto_sync_enabled}, "
+                f"limit={config.get('pixel_limit')}).",
             )
             # Backend init + painting-mode tuning run on the worker thread, NOT
             # on the main thread: import pyautogui / apply_painting_mode can
             # block on first use and would freeze the Tkinter UI if done here.
-            module_logger.info("BotWorker: initializing mouse backend...")
-            self._apply_paint_mode_to_backend()
-            module_logger.info("BotWorker: mouse backend ready.")
-            # Capture the mouse-movement-cancel baseline here (worker thread)
-            # rather than in start_bot (main thread): position() is blocking
-            # and must not run on the Tkinter main thread.
-            if not is_dry_run:
-                module_logger.info("BotWorker: reading initial mouse position...")
-                self.last_bot_mouse_pos = self._get_mouse().position()
-                module_logger.info(
-                    "BotWorker: initial mouse position = (%s, %s).",
-                    self.last_bot_mouse_pos.x,
-                    self.last_bot_mouse_pos.y,
+            # Bounded by a hard timeout so a hung backend init is abandoned
+            # with a visible error instead of stalling the worker silently.
+            _forced_log(module_logger, "initializing mouse backend...")
+            try:
+                _call_with_timeout(self._apply_paint_mode_to_backend)
+                _forced_log(module_logger, "mouse backend ready.")
+            except TimeoutError as exc:
+                self.logger.error(
+                    f"Mouse backend init timed out: {exc}. "
+                    "Painting cannot continue without a mouse backend."
                 )
-            module_logger.info("BotWorker: before-paint site counter sync...")
+                message_queue.put(
+                    {
+                        "type": "bot_error",
+                        "error": f"Mouse backend init timed out: {exc}",
+                        "generation": generation,
+                    }
+                )
+                return
+            # The mouse-movement-cancel baseline is read lazily inside the paint
+            # loop (see _ensure_mouse_baseline) — a blocking position() at the
+            # very start of the worker, before any visible log, is the exact
+            # place the painting thread used to stall. Reading it here with a
+            # timeout + log makes the stall visible and bounded.
+            _forced_log(module_logger, "before-paint site counter sync...")
             pre_reading = self._sync_site_counter(
                 "before_paint",
                 message_queue,
                 auto_sync_enabled=auto_sync_enabled,
                 generation=generation,
             )
-            module_logger.info("BotWorker: before-paint sync complete.")
-            effective_limit = settings.get("pixel_limit")
-            manual_override = bool(settings.get("manual_limit_override", False))
+            _forced_log(module_logger, "before-paint sync complete.")
+            effective_limit = config.get("pixel_limit")
+            manual_override = bool(config.get("manual_limit_override", False))
 
             if pre_reading is not None:
                 if (
@@ -709,31 +825,53 @@ class BotWorker:
                     )
 
             monitors, screen_size = self._resolve_display_bounds(dry_run=is_dry_run)
-            module_logger.info(
-                "Building paint plan (pixel_limit=%s, dry_run=%s)...",
-                effective_limit,
-                is_dry_run,
+            # Build a lightweight plan context from the config snapshot so the
+            # worker never touches CTk widgets. config values take priority;
+            # data_manager (pure data + lock, never CTk) is the fallback for
+            # tests/callers that pass a minimal config.
+            def _ctx_attr(name: str) -> Any:
+                if name in config:
+                    return config.get(name)
+                return getattr(self.data_manager, name, None)
+
+            plan_ctx = types.SimpleNamespace(
+                canvas_region=_ctx_attr("canvas_region"),
+                palette_region=_ctx_attr("palette_region"),
+                pixel_map=_ctx_attr("pixel_map"),
+                color_position_map=_ctx_attr("color_position_map"),
+                canvas_scale=_ctx_attr("canvas_scale") or (1.0, 1.0),
+                is_color_bought=lambda color: bool(
+                    config.get("color_bought", {}).get(
+                        str(color.get("id", color.get("name", ""))), False
+                    )
+                    or _data_manager_color_bought(self.data_manager, color)
+                ),
+            )
+            _forced_log(
+                module_logger,
+                f"building paint plan (pixel_limit={effective_limit}, dry_run={is_dry_run})...",
             )
             plan = build_paint_plan(
-                data_manager=self.data_manager,
-                enabled_colors=enabled_colors,
+                data_manager=plan_ctx,
+                enabled_colors=config.get("enabled_colors", []),
                 pixel_limit=effective_limit,
-                tolerance=int(settings["tolerance"]),
-                click_delay_ms=int(settings["delay"]),
+                tolerance=int(config.get("tolerance", 0)),
+                click_delay_ms=int(config.get("delay", 0)),
                 palette_switch_delay_s=self._palette_switch_delay,
                 screen_size=screen_size,
                 monitors=monitors,
             )
-            module_logger.info(
-                "Paint plan built: %d color entr(y/ies), %d planned pixel(s).",
-                len(plan.color_entries),
-                plan.total_planned_pixels,
+            _forced_log(
+                module_logger,
+                f"paint plan built: {len(plan.color_entries)} color entr(y/ies), "
+                f"{plan.total_planned_pixels} planned pixel(s).",
             )
 
             if (
                 not plan.color_entries
                 and plan.skipped_unbought_colors
-                and len(plan.skipped_unbought_colors) == len(enabled_colors)
+                and len(plan.skipped_unbought_colors)
+                == len(config.get("enabled_colors", []))
             ):
                 self.logger.warning(
                     "No available colors to paint: all enabled colors are unbought premium colors."
@@ -742,18 +880,24 @@ class BotWorker:
             if is_dry_run:
                 self._run_dry_run_simulation(
                     plan=plan,
-                    settings=settings,
+                    config=config,
                     message_queue=message_queue,
                     generation=generation,
                 )
                 return
 
             self.logger.bot_start(plan.pixel_limit)
-            self.logger.info(
-                f"Painting mode: {self._paint_mode.name} "
+            _forced_log(
+                module_logger,
+                f"painting mode: {self._paint_mode.name} "
                 f"(move duration {self._move_duration_s:.2f}s, "
-                f"click delay {get_effective_click_delay_ms(self._paint_mode, plan.click_delay_ms)}ms)"
+                f"click delay {get_effective_click_delay_ms(self._paint_mode, plan.click_delay_ms)}ms)",
             )
+
+            # Capture the mouse-movement-cancel baseline lazily, right before
+            # the first paint action, with a hard timeout + log. This is the
+            # exact call that used to stall the worker before any visible log.
+            self._ensure_mouse_baseline()
 
             for entry in plan.color_entries:
                 if entry.planned_count <= 0:
@@ -825,7 +969,13 @@ class BotWorker:
                 generation=generation,
             )
 
-        except Exception as exc:
+        except BaseException as exc:  # noqa: BLE001 - catch everything incl. SystemExit
+            # Catch BaseException so even non-Exception crashes (e.g. a Tcl
+            # abort) are reported with a full traceback instead of vanishing
+            # silently and leaving the UI stuck on "Painting...".
+            tb = traceback.format_exc()
+            _forced_log(module_logger, f"unhandled error in BotWorker:\n{tb}")
+            self.logger.error(f"BotWorker crashed: {exc}")
             if _is_failsafe_exception(exc):
                 self.mouse_moved = True
                 self.is_running = False
@@ -855,16 +1005,31 @@ class BotWorker:
                     generation=generation,
                 )
             else:
-                module_logger.exception("Unhandled error in BotWorker")
                 message_queue.put(
-                    {"type": "bot_error", "error": str(exc), "generation": generation}
+                    {
+                        "type": "bot_error",
+                        "error": f"{exc}\n{tb}",
+                        "generation": generation,
+                    }
                 )
                 if total_pixels_painted > 0:
                     self._flush_checkpoint("error")
         finally:
+            # Guaranteed cleanup: cancel the watchdog and, if this generation
+            # is still the active one, enqueue a UI reset so the Start button
+            # and progress bar are restored even if the worker was killed by a
+            # BaseException / hang. The actual button re-enabling happens on the
+            # Tkinter main thread via the queue handlers.
             self._cancel_watchdog()
             if self._generation == generation:
                 self.is_running = False
+                message_queue.put(
+                    {
+                        "type": "bot_worker_finished",
+                        "generation": generation,
+                        "total_painted": total_pixels_painted,
+                    }
+                )
 
     def _paint_planned_entry(
         self,
@@ -877,20 +1042,17 @@ class BotWorker:
     ) -> int:
         """Select a palette swatch and click all planned canvas coordinates for one color."""
         px, py = entry.swatch_point
-        module_logger.info(
-            "BotWorker: painting %s (swatch at (%d, %d), %d pixel(s) planned).",
-            entry.color_name,
-            px,
-            py,
-            len(entry.targets),
+        _forced_log(
+            module_logger,
+            f"painting {entry.color_name} (swatch at ({px}, {py}), "
+            f"{len(entry.targets)} pixel(s) planned).",
         )
-        module_logger.info(
-            "BotWorker: selecting palette color (clicking swatch at (%d, %d))...",
-            px,
-            py,
+        _forced_log(
+            module_logger,
+            f"selecting palette color (clicking swatch at ({px}, {py}))...",
         )
         self._bot_click(px, py)
-        module_logger.info("BotWorker: palette swatch clicked.")
+        _forced_log(module_logger, "palette swatch clicked.")
 
         if self._sleep_interruptibly(self._palette_switch_delay):
             return total_pixels_painted
@@ -922,21 +1084,17 @@ class BotWorker:
             if self._should_stop() or self._check_mouse_movement():
                 break
 
-            module_logger.info(
-                "BotWorker: clicking canvas pixel %d at (%d, %d)...",
-                pos_i + 1,
-                click_x,
-                click_y,
+            _forced_log(
+                module_logger,
+                f"clicking canvas pixel {pos_i + 1} at ({click_x}, {click_y})...",
             )
             self._bot_click(click_x, click_y)
             if callable(record_fn):
                 record_fn(map_pos, target_bgr)
             total_pixels_painted += 1
-            module_logger.info(
-                "BotWorker: painted pixel %d (%d/%d).",
-                pos_i + 1,
-                total_pixels_painted,
-                pixel_limit,
+            _forced_log(
+                module_logger,
+                f"painted pixel {pos_i + 1} ({total_pixels_painted}/{pixel_limit}).",
             )
 
             if total_pixels_painted % CHECKPOINT_INTERVAL_PIXELS == 0:

@@ -451,16 +451,7 @@ def test_bot_worker_syncs_limit_before_and_after_painting_and_respects_manual_ov
     q1: queue.Queue[dict[str, Any]] = queue.Queue()
 
     # Even though settings["pixel_limit"] was 1000, site has 3/500 and manual_override=False -> paints 3!
-    worker.start_bot(
-        q1,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {
-            "pixel_limit": 1000,
-            "tolerance": 1,
-            "delay": 0,
-            "manual_limit_override": False,
-        },
-    )
+    worker.start_bot(q1, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],  "pixel_limit": 1000, "tolerance": 1, "delay": 0, "manual_limit_override": False })
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
 
@@ -478,16 +469,7 @@ def test_bot_worker_syncs_limit_before_and_after_painting_and_respects_manual_ov
     # Now recharge site to 10/500, but user manually sets limit=2 (manual_limit_override=True) -> paints 2!
     site_state["available"] = 10
     q2: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        q2,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {
-            "pixel_limit": 2,
-            "tolerance": 1,
-            "delay": 0,
-            "manual_limit_override": True,
-        },
-    )
+    worker.start_bot(q2, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],  "pixel_limit": 2, "tolerance": 1, "delay": 0, "manual_limit_override": True })
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
     # 3 painted in run 1 + 2 painted in run 2 = 5 total canvas clicks
@@ -660,11 +642,7 @@ def test_bot_worker_emits_stopped_sync_phase_when_halted_by_user(
     worker_ref["w"] = worker
 
     q: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        q,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 50, "tolerance": 1, "delay": 100},
-    )
+    worker.start_bot(q, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 50, "tolerance": 1, "delay": 100})
     assert worker.thread is not None
     worker.thread.join(timeout=3.0)
 
@@ -835,6 +813,7 @@ def test_control_tab_execute_bot_start_passes_auto_sync_setting(
     tab.pixel_limit_var = _DummyVar(100)
     tab.max_pixel_limit = 5000
     tab.message_queue = queue.Queue()
+    tab.data_manager = types.SimpleNamespace()
 
     captured: dict[str, Any] = {}
 
@@ -842,10 +821,9 @@ def test_control_tab_execute_bot_start_passes_auto_sync_setting(
         def start_bot(
             self,
             message_queue: queue.Queue[dict[str, Any]],
-            enabled_colors: list[dict[str, Any]],
-            settings: dict[str, Any],
+            config: dict[str, Any],
         ) -> None:
-            captured["settings"] = settings
+            captured["config"] = config
             captured["queue"] = message_queue
 
     tab.bot_worker = DummyBotWorker()
@@ -861,7 +839,7 @@ def test_control_tab_execute_bot_start_passes_auto_sync_setting(
 
     tab._execute_bot_start(dry_run=False)
 
-    assert captured["settings"]["auto_sync_site_limit"] is False
+    assert captured["config"]["auto_sync_site_limit"] is False
 
 
 def test_control_tab_sync_worker_hard_timeout_resets_flag_and_reports_error(
@@ -1186,3 +1164,120 @@ def test_request_site_limit_sync_worker_logs_error_and_resets_flag(
     assert any(
         m["type"] == "site_limit_synced" and m.get("reading") is None for m in msgs
     )
+
+
+def test_control_tab_execute_bot_start_snapshots_all_values_into_config_dict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_execute_bot_start`` must snapshot every worker value into a config
+    dict on the main thread (regions, maps, color availability) so the worker
+    never reads CTk widgets / ctk.*Var from the background thread."""
+    _install_fake_tkinter(monkeypatch)
+    control_mod = importlib.import_module("gui.tabs.control_tab")
+    tab = control_mod.ControlTab.__new__(control_mod.ControlTab)
+    tab.auto_sync_var = _DummyVar(False)
+    tab._manual_limit_override = False
+    tab.pixel_limit_var = _DummyVar(100)
+    tab.max_pixel_limit = 5000
+    tab.message_queue = queue.Queue()
+
+    red = {"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}
+    tab.data_manager = types.SimpleNamespace(
+        canvas_region=(100, 200, 400, 400),
+        palette_region=(100, 700, 400, 60),
+        pixel_map={(10, 10): {"preview_color": (36, 28, 237)}},
+        color_position_map={(237, 28, 36): (110, 710)},
+        canvas_scale=(1.0, 1.0),
+        is_color_bought=lambda color: True,
+    )
+
+    captured: dict[str, Any] = {}
+
+    class DummyBotWorker:
+        def start_bot(
+            self,
+            message_queue: queue.Queue[dict[str, Any]],
+            config: dict[str, Any],
+        ) -> None:
+            captured["config"] = config
+
+    tab.bot_worker = DummyBotWorker()
+    tab.main_window = types.SimpleNamespace(
+        get_enabled_colors=lambda: [red],
+        setup_tab=types.SimpleNamespace(
+            tolerance_var=_DummyVar(1),
+            delay_var=_DummyVar(15),
+        ),
+    )
+
+    tab._execute_bot_start(dry_run=False)
+
+    config = captured["config"]
+    # All worker inputs must be present in the config dict (no CTk access in
+    # the worker thread).
+    assert config["pixel_limit"] == 100
+    assert config["tolerance"] == 1
+    assert config["delay"] == 15
+    assert config["dry_run"] is False
+    assert config["enabled_colors"] == [red]
+    assert config["canvas_region"] == (100, 200, 400, 400)
+    assert config["palette_region"] == (100, 700, 400, 60)
+    assert config["pixel_map"] == {(10, 10): {"preview_color": (36, 28, 237)}}
+    assert config["color_position_map"] == {(237, 28, 36): (110, 710)}
+    assert config["color_bought"] == {"7": True}
+
+
+def test_bot_worker_enqueues_finished_message_on_base_exception(
+    tmp_path: Path,
+) -> None:
+    """The worker's ``finally`` must enqueue ``bot_worker_finished`` even when
+    the run is killed by a non-Exception ``BaseException`` (e.g. a Tcl abort),
+    so the UI can always reset instead of staying stuck on "Painting..."."""
+    from core.bot_worker import BotWorker
+    from core.data_manager import DataManager
+
+    dm = DataManager(
+        colors_file=str(Path(__file__).parent.parent / "colors.json"),
+        settings_file=str(tmp_path / "settings.json"),
+    )
+    dm.set_canvas_region((100, 200, 400, 400))
+    dm.set_palette_region((100, 700, 400, 60))
+    dm.set_analysis_results(
+        pixel_size=10,
+        pixel_map={(10, 10): {"preview_color": (36, 28, 237), "pixel_color": (255, 255, 255)}},
+        color_position_map={(237, 28, 36): (110, 710)},
+    )
+
+    class KeyboardInterruptMouse:
+        def position(self) -> types.SimpleNamespace:
+            return types.SimpleNamespace(x=0, y=0)
+
+        def moveTo(self, x: int, y: int, **_kw: Any) -> None:
+            return None
+
+        def click(self, *_a: Any, **_kw: Any) -> None:
+            raise KeyboardInterrupt("simulated Tcl abort during click")
+
+    worker = BotWorker(
+        dm, mouse_controller=KeyboardInterruptMouse(), palette_switch_delay=0.0
+    )
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker.start_bot(
+        msg_queue,
+        {
+            "enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
+            "pixel_limit": 10,
+            "tolerance": 1,
+            "delay": 0,
+        },
+    )
+    assert worker.thread is not None
+    worker.thread.join(timeout=5.0)
+
+    types_seen = []
+    while not msg_queue.empty():
+        types_seen.append(msg_queue.get_nowait()["type"])
+    assert "bot_error" in types_seen
+    assert "bot_worker_finished" in types_seen
+    assert worker.is_running is False
