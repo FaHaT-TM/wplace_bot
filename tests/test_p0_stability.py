@@ -159,11 +159,7 @@ def test_hidpi_2x_scaling_in_palette_detection_and_bot_worker(tmp_path: Path) ->
 
     worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        known_colors,
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": known_colors, "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 
@@ -216,11 +212,7 @@ def test_bot_worker_skips_out_of_bounds_canvas_coordinates(tmp_path: Path) -> No
 
     worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 
@@ -262,11 +254,7 @@ def test_bot_worker_aborts_if_region_exceeds_new_screen_resolution(
 
     worker = BotWorker(dm, mouse_controller=SmallScreenMouse(), palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 
@@ -381,11 +369,7 @@ def test_bot_worker_fails_cleanly_on_empty_color_position_map(tmp_path: Path) ->
 
     worker = BotWorker(dm, mouse_controller=mouse, palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}],
-        {"pixel_limit": 10, "tolerance": 1, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [{"id": 7, "name": "Red", "rgb": [237, 28, 36], "premium": False}], "pixel_limit": 10, "tolerance": 1, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 
@@ -452,11 +436,7 @@ def test_color_tolerance_exact_boundary_and_no_duplicate_repaint(
 
     worker = BotWorker(dm, mouse_controller=StubMouse(), palette_switch_delay=0.0)
     msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
-    worker.start_bot(
-        msg_queue,
-        [stone, tan],
-        {"pixel_limit": 100, "tolerance": 10, "delay": 0},
-    )
+    worker.start_bot(msg_queue, {"enabled_colors": [stone, tan], "pixel_limit": 100, "tolerance": 10, "delay": 0})
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)
 

@@ -179,8 +179,7 @@ def test_white_pixels_can_be_mapped_and_painted() -> None:
 
     worker.start_bot(
         msg_queue,  # type: ignore[arg-type]
-        [white_entry],
-        {"pixel_limit": 1000, "tolerance": 1, "delay": 0},
+        {"enabled_colors": [white_entry], "pixel_limit": 1000, "tolerance": 1, "delay": 0},
     )
     assert worker.thread is not None
     worker.thread.join(timeout=2.0)

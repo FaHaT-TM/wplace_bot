@@ -938,7 +938,16 @@ class ControlTab:
             )
 
     def _execute_bot_start(self, *, dry_run: bool = False) -> None:
-        """Execute live painting or Dry-Run planning after validation/reanalysis."""
+        """Execute live painting or Dry-Run planning after validation/reanalysis.
+
+        All values the worker thread needs (limits, speeds, regions, pixel
+        map, color map) are snapshotted into a plain ``config`` dict HERE, on
+        the Tkinter main thread, BEFORE ``threading.Thread`` is started. The
+        worker thread never touches CTk widgets / ``ctk.*Var`` — reading
+        ``.get()`` on a CTk widget from a background thread causes a hard
+        Tcl/Tk deadlock, so every widget value is read once here and passed
+        as immutable data.
+        """
         pixel_limit = self._validate_pixel_limit_for_start()
         if pixel_limit is None:
             self._pending_start_after_analysis = False
@@ -951,19 +960,44 @@ class ControlTab:
             self.status_label.configure(text="Ready")
             return
 
+        # Snapshot every value the worker needs from the main thread. No CTk
+        # widget/variable is read inside the worker thread.
+        data_manager = self.data_manager
         enabled_colors = self.main_window.get_enabled_colors()
-        settings = {
+        color_bought: dict[str, bool] = {}
+        is_color_bought_fn = getattr(data_manager, "is_color_bought", None)
+        for color in enabled_colors:
+            color_id = str(color.get("id", color.get("name", "")))
+            if callable(is_color_bought_fn):
+                color_bought[color_id] = bool(is_color_bought_fn(color))
+            else:
+                color_bought[color_id] = bool(color.get("bought", False))
+
+        config: dict[str, Any] = {
             "pixel_limit": pixel_limit,
-            "tolerance": self.main_window.setup_tab.tolerance_var.get(),
-            "delay": self.main_window.setup_tab.delay_var.get(),
+            "tolerance": int(self.main_window.setup_tab.tolerance_var.get()),
+            "delay": int(self.main_window.setup_tab.delay_var.get()),
             "dry_run": dry_run,
             "paint_mode": self._selected_paint_mode().id,
             "auto_sync_site_limit": self.auto_sync_enabled,
             "manual_limit_override": bool(
                 getattr(self, "_manual_limit_override", False)
             ),
+            "enabled_colors": enabled_colors,
+            "color_bought": color_bought,
+            # Regions / maps snapshotted in the main thread.
+            "canvas_region": getattr(data_manager, "canvas_region", None),
+            "palette_region": getattr(data_manager, "palette_region", None),
+            "pixel_map": getattr(data_manager, "pixel_map", None),
+            "color_position_map": getattr(data_manager, "color_position_map", None),
+            "canvas_scale": getattr(data_manager, "canvas_scale", (1.0, 1.0)),
+            "pixel_size": getattr(data_manager, "pixel_size", None),
+            "canvas_image_rgb": getattr(data_manager, "canvas_image_rgb", None),
+            "diff_output_path": getattr(
+                self, "_dry_run_diff_path", None
+            ),
         }
-        self.bot_worker.start_bot(self.message_queue, enabled_colors, settings)
+        self.bot_worker.start_bot(self.message_queue, config)
 
         # Bot thread is now running — the pending-start flag must not survive
         # into a later Stop, otherwise a cancelled/errored run after the
@@ -1149,6 +1183,35 @@ class ControlTab:
         self._reset_progress_bar()
         self.status_label.configure(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
+
+    def on_bot_worker_finished(self, generation: int | None) -> None:
+        """Safety-net reset fired by the worker's ``finally`` block.
+
+        The worker enqueues this after every run (normal, error, or crash) so
+        the Start / Resume / Dry Run buttons and progress bar are restored even
+        if the matching ``bot_complete``/``bot_error`` message was lost or the
+        worker was killed by a non-Exception ``BaseException``. Idempotent: it
+        only acts when the run generation is still the active one.
+        """
+        if getattr(self.main_window, "is_running", False):
+            # Only reset if this generation is still the active run; a newer
+            # run superseded this one and must not be reset by a stale message.
+            active_gen = getattr(self.bot_worker, "_generation", None)
+            if active_gen is not None and active_gen != generation:
+                return
+        self._pending_start_after_analysis = False
+        self._pending_dry_run_after_analysis = False
+        self.main_window.is_running = False
+        if self.stop_btn is not None:
+            self.stop_btn.configure(state="disabled")
+        if self.start_btn is not None:
+            self.start_btn.configure(state="normal")
+        if self.resume_btn is not None:
+            self.resume_btn.configure(state="normal")
+        if self.dry_run_btn is not None:
+            self.dry_run_btn.configure(state="normal")
+        self.refresh_session_status()
+        self._reset_progress_bar()
 
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""
