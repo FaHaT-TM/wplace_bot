@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib
 import queue
 import sys
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -750,3 +751,136 @@ def _drain(q: queue.Queue[dict[str, Any]]) -> list[dict[str, Any]]:
     while not q.empty():
         out.append(q.get_nowait())
     return out
+
+
+# ---------------------------------------------------------------------------
+# Analyze button: guaranteed UI reset in the worker's finally
+# ---------------------------------------------------------------------------
+
+
+class _AnalyzeBtn:
+    """Records button state/text; supports cget for the reset guard."""
+
+    def __init__(self) -> None:
+        self.state = "normal"
+        self.text = "Analyze Canvas & Palette"
+
+    def configure(self, **kw: Any) -> None:
+        if "state" in kw:
+            self.state = kw["state"]
+        if "text" in kw:
+            self.text = kw["text"]
+
+    def cget(self, key: str) -> Any:
+        return self.text if key == "text" else None
+
+
+class _AnalyzeStatus:
+    def __init__(self) -> None:
+        self.text = ""
+
+    def configure(self, **kw: Any) -> None:
+        if "text" in kw:
+            self.text = kw["text"]
+
+
+def _make_setup_tab(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Build a SetupTab stub for _analyze_regions testing."""
+    _install_fake_tkinter(monkeypatch)
+    setup_mod = importlib.import_module("gui.tabs.setup_tab")
+    tab = object.__new__(setup_mod.SetupTab)  # type: ignore[misc]
+    tab.analyze_btn = _AnalyzeBtn()
+    tab.analysis_status = _AnalyzeStatus()
+    tab.is_analyzing = False
+    tab.message_queue = queue.Queue()
+
+    # root.after executes the callback immediately (simulates the main thread
+    # draining the after(0) queue).
+    tab.main_window = types.SimpleNamespace(
+        root=types.SimpleNamespace(
+            after=lambda ms, cb: cb(),
+            after_cancel=lambda _id: None,
+        ),
+        log_message=lambda _m: None,
+    )
+    return tab
+
+
+def _wait_analyze_done(tab: Any, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while tab.is_analyzing and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_analyze_regions_resets_button_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a successful analysis, the finally must unblock the button."""
+    tab = _make_setup_tab(monkeypatch)
+
+    class _Worker:
+        thread = None
+        is_running = False
+
+        def start_analysis(self, _q: Any) -> None:
+            pass
+
+    tab.analysis_worker = _Worker()
+
+    tab._analyze_regions()
+    _wait_analyze_done(tab)
+
+    assert tab.is_analyzing is False
+    assert tab.analyze_btn.state == "normal"
+    assert tab.analyze_btn.text == "Analyze Canvas & Palette"
+    assert tab.analysis_status.text == "Analysis complete!"
+
+
+def test_analyze_regions_resets_button_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the worker raises, the finally must still unblock + show the error."""
+    tab = _make_setup_tab(monkeypatch)
+
+    class _Worker:
+        thread = None
+        is_running = False
+
+        def start_analysis(self, _q: Any) -> None:
+            raise RuntimeError("boom")
+
+    tab.analysis_worker = _Worker()
+
+    tab._analyze_regions()
+    _wait_analyze_done(tab)
+
+    assert tab.is_analyzing is False
+    assert tab.analyze_btn.state == "normal"
+    assert tab.analyze_btn.text == "Analyze Canvas & Palette"
+    assert "Analysis failed" in tab.analysis_status.text
+    assert "boom" in tab.analysis_status.text
+
+
+def test_analyze_regions_resets_button_when_worker_hangs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the worker never finishes, the finally must still unblock the button."""
+    tab = _make_setup_tab(monkeypatch)
+
+    class _Worker:
+        # A thread that never finishes (join times out) and is_running stays True.
+        thread = types.SimpleNamespace(join=lambda timeout: None)
+        is_running = True
+
+        def start_analysis(self, _q: Any) -> None:
+            pass
+
+    tab.analysis_worker = _Worker()
+
+    tab._analyze_regions()
+    _wait_analyze_done(tab)
+
+    assert tab.is_analyzing is False
+    assert tab.analyze_btn.state == "normal"
+    assert tab.analyze_btn.text == "Analyze Canvas & Palette"
+    assert "Analysis failed" in tab.analysis_status.text
