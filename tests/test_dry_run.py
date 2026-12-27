@@ -611,12 +611,11 @@ def test_control_tab_and_preview_tab_dry_run_ui_workflow(
     tab.main_window = main_win
     preview.main_window = main_win
 
-    # Trigger Dry-Run with Reanalyze enabled -> runs analysis first, then starts dry-run
+    # Trigger Dry-Run -> analysis data is ready, starts dry-run directly
+    # (no analysis is triggered from the start handler).
     tab._start_dry_run()
-    assert reanalyzed == [True]
-    assert tab._pending_dry_run_after_analysis is True
-
-    tab.enable_start_button()
+    assert reanalyzed == []
+    assert tab._pending_dry_run_after_analysis is False
     assert len(started_calls) == 1
     assert started_calls[0]["dry_run"] is True
 

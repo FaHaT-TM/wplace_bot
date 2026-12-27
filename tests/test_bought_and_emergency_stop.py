@@ -609,10 +609,13 @@ def test_control_tab_stop_button_and_reanalyze_error_recovery(
     tab.status_label = StubWidget(text="Ready")
     tab.reanalyze_var = StubBoolVar(True)
 
-    has_regions = {"val": False}
+    analysis_ready = {"val": False}
     tab.data_manager = types.SimpleNamespace(
-        has_analysis_data=lambda: False,
-        has_regions=lambda: has_regions["val"],
+        has_analysis_data=lambda: analysis_ready["val"],
+        has_regions=lambda: True,
+        pixel_map=None,
+        color_position_map=None,
+        pixel_size=None,
     )
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
@@ -642,33 +645,47 @@ def test_control_tab_stop_button_and_reanalyze_error_recovery(
     logged_messages: list[str] = []
     tab.log_message = lambda msg: logged_messages.append(msg)
 
-    # A) Reanalyze checked, but regions NOT selected -> Log warning + status,
-    #    is_running stays False, buttons not locked.
+    def _set_analysis(ready: bool) -> None:
+        analysis_ready["val"] = ready
+        if ready:
+            tab.data_manager.pixel_map = {(0, 0): {"pixel_color": (255, 255, 255)}}
+            tab.data_manager.color_position_map = {(255, 255, 255): (0, 0)}
+            tab.data_manager.pixel_size = 10
+        else:
+            tab.data_manager.pixel_map = None
+            tab.data_manager.color_position_map = None
+            tab.data_manager.pixel_size = None
+
+    # A) Analysis data missing -> Log instruction + status, is_running stays
+    #    False, buttons not locked, no analysis triggered.
     tab._start_bot()
-    assert any("select Canvas and Palette regions" in m for m in logged_messages)
-    assert "select Canvas and Palette regions" in tab.status_label.text
+    assert any(
+        "Please click 'Analyze Canvas & Palette' on the Setup tab first" in m
+        for m in logged_messages
+    )
+    assert "Please click 'Analyze Canvas & Palette' on the Setup tab first" in tab.status_label.text
     assert tab.main_window.is_running is False
     assert tab.start_btn.state == "normal"
     assert tab.stop_btn.state == "disabled"
 
-    # B) Regions selected -> Start triggers reanalysis, enables stop_btn!
-    has_regions["val"] = True
+    # B) Analysis data ready -> Start paints directly (no reanalysis),
+    #    locks buttons and enables stop_btn.
+    _set_analysis(True)
     tab._start_bot()
     assert tab.main_window.is_running is True
-    assert tab._pending_start_after_analysis is True
     assert tab.start_btn.state == "disabled"
     assert tab.stop_btn.state == "normal"
 
-    # C) Analysis fails -> resets is_running & _pending_start_after_analysis!
+    # C) Analysis error resets is_running & pending flags.
     tab.on_analysis_error("Capture failed")
     assert tab.main_window.is_running is False
     assert tab._pending_start_after_analysis is False
     assert tab.stop_btn.state == "disabled"
     assert tab.start_btn.state == "normal"
 
-    # D) Subsequent manual analysis completion must NOT auto-start bot!
+    # D) Manual analysis completion must NOT auto-start the bot again.
     tab.enable_start_button()
-    assert len(start_calls) == 0
+    assert len(start_calls) == 1
 
     # E) Clicking Stop during active run calls stop_bot() and stop_analysis()
     tab._start_bot()
