@@ -642,18 +642,14 @@ def _make_dm(has_regions: bool, has_analysis: bool) -> types.SimpleNamespace:
 def _make_launch_tab(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    has_regions: bool,
     has_analysis: bool,
-    reanalyze: bool = False,
 ) -> Any:
     """Build a ControlTab wired for _launch_run testing with recorded calls."""
     tab = _make_control_tab(monkeypatch)
     logged: list[str] = []
-    analyzed: list[str] = []
     executed: list[str] = []
 
-    tab.data_manager = _make_dm(has_regions, has_analysis)
-    tab.reanalyze_var = types.SimpleNamespace(get=lambda: reanalyze)
+    tab.data_manager = _make_dm(has_regions=True, has_analysis=has_analysis)
     tab.log_message = lambda msg: logged.append(msg)
     tab._validate_pixel_limit_for_start = lambda: 100
     tab._prepare_bot_start = lambda *, dry_run: setattr(
@@ -661,88 +657,92 @@ def _make_launch_tab(
     )
     tab._execute_bot_start = lambda *, dry_run: executed.append("start")
 
-    setup_tab = types.SimpleNamespace(
-        _analyze_regions=lambda: analyzed.append("analyze"),
-    )
     tab.main_window = types.SimpleNamespace(
         is_running=False,
         root=_Root(),
-        setup_tab=setup_tab,
         analysis_worker=None,
         save_user_settings=lambda: None,
         get_enabled_colors=list,
     )
-    tab._launch_calls = {"logged": logged, "analyzed": analyzed, "executed": executed}
+    tab._launch_calls = {"logged": logged, "executed": executed}
     return tab
 
 
-def test_launch_run_aborts_when_no_regions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No regions -> Log warning + status, no start, no analysis, no hang."""
-    tab = _make_launch_tab(monkeypatch, has_regions=False, has_analysis=False)
-
-    tab._launch_run(dry_run=False, force_no_reanalyze=False)
-
-    calls = tab._launch_calls
-    assert any("select Canvas and Palette regions" in m for m in calls["logged"])
-    assert "select Canvas and Palette regions" in tab.status_label.text
-    assert calls["analyzed"] == []
-    assert calls["executed"] == []
-    assert tab.main_window.is_running is False
-
-
-def test_launch_run_auto_analyzes_when_regions_loaded_but_no_analysis(
+def test_launch_run_aborts_when_no_analysis_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regions loaded but no analysis -> auto-run analysis before painting."""
-    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=False)
+    """Missing analysis data -> Log + status instruction, no start, no hang."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=False)
 
     tab._launch_run(dry_run=False, force_no_reanalyze=False)
 
     calls = tab._launch_calls
     assert any(
-        "Canvas & Palette not analyzed yet" in m for m in calls["logged"]
+        "Please click 'Analyze Canvas & Palette' on the Setup tab first" in m
+        for m in calls["logged"]
     )
-    assert calls["analyzed"] == ["analyze"]
+    assert "Please click 'Analyze Canvas & Palette' on the Setup tab first" in tab.status_label.text
     assert calls["executed"] == []
-    assert tab._pending_start_after_analysis is True
-    assert tab.main_window.is_running is True
+    assert tab.main_window.is_running is False
+
+
+def test_launch_run_does_not_call_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_launch_run must never trigger analysis (no deadlock with the UI)."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=False)
+
+    # If _launch_run tried to start analysis, it would touch setup_tab.
+    tab.main_window.setup_tab = types.SimpleNamespace(
+        _analyze_regions=lambda: pytest.fail("analysis must not be triggered")
+    )
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    # Reached the abort path without invoking analysis.
+    assert "Please click 'Analyze Canvas & Palette'" in tab.status_label.text
 
 
 def test_launch_run_paints_directly_when_analysis_ready(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regions + analysis ready, no reanalyze -> paint directly, no analysis."""
-    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=True)
+    """Analysis data ready -> paint directly, no analysis call."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=True)
 
     tab._launch_run(dry_run=False, force_no_reanalyze=False)
 
     calls = tab._launch_calls
-    assert calls["analyzed"] == []
     assert calls["executed"] == ["start"]
     assert tab._pending_start_after_analysis is False
 
 
-def test_abort_start_no_analysis_resets_state(
+def test_launch_run_force_clears_stop_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``_abort_start_no_analysis`` clears pending flags and unblocks buttons."""
-    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=False)
-    tab._pending_start_after_analysis = True
-    tab.main_window.is_running = True
+    """At the very start, _launch_run force-clears stale stop flags."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=True)
 
-    tab._abort_start_no_analysis("Setup tab unavailable")
+    cleared: list[str] = []
 
-    assert tab._pending_start_after_analysis is False
-    assert tab.main_window.is_running is False
-    assert "Setup tab unavailable" in tab.status_label.text
+    class _ResetWorker:
+        _generation = 0
 
+        def reset_stop_state(self) -> None:
+            cleared.append("reset")
 
-def test_has_pending_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``has_pending_start`` reflects the pending-start flags."""
-    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=True)
-    assert tab.has_pending_start() is False
-    tab._pending_start_after_analysis = True
-    assert tab.has_pending_start() is True
+        def supersede(self) -> None:
+            cleared.append("supersede")
+            self._generation = 1
+
+        def start_bot(self, *_a: Any, **_kw: Any) -> None:
+            cleared.append("start")
+
+    tab.bot_worker = _ResetWorker()
+    tab.main_window.bot_worker = _ResetWorker()
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    assert cleared and cleared[0] == "reset", f"reset_stop_state must run first: {cleared}"
+    assert "supersede" in cleared
 
 
 def _drain(q: queue.Queue[dict[str, Any]]) -> list[dict[str, Any]]:
