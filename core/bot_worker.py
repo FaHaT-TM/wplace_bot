@@ -257,7 +257,11 @@ class BotWorker:
             settings.get("paint_mode", DEFAULT_PAINT_MODE_ID)
         )
         self._move_duration_s = self._paint_mode.move_duration_s
-        self._apply_paint_mode_to_backend()
+        # NOTE: mouse backend init/tuning is NOT done here (main thread).
+        # ``import pyautogui`` and ``apply_painting_mode`` can block (first-use
+        # backend init), which would freeze the Tkinter main thread — the UI
+        # would stop responding to Stop and never reset. The worker thread
+        # performs backend init + mode tuning before its first blocking call.
 
         self._generation += 1
         generation = self._generation
@@ -626,17 +630,37 @@ class BotWorker:
         self._started_monotonic = time.monotonic()
         self._tls.generation = generation
         try:
+            module_logger.info(
+                "BotWorker: starting (dry_run=%s, auto_sync=%s, limit=%s).",
+                is_dry_run,
+                auto_sync_enabled,
+                settings.get("pixel_limit"),
+            )
+            # Backend init + painting-mode tuning run on the worker thread, NOT
+            # on the main thread: import pyautogui / apply_painting_mode can
+            # block on first use and would freeze the Tkinter UI if done here.
+            module_logger.info("BotWorker: initializing mouse backend...")
+            self._apply_paint_mode_to_backend()
+            module_logger.info("BotWorker: mouse backend ready.")
             # Capture the mouse-movement-cancel baseline here (worker thread)
             # rather than in start_bot (main thread): position() is blocking
             # and must not run on the Tkinter main thread.
             if not is_dry_run:
+                module_logger.info("BotWorker: reading initial mouse position...")
                 self.last_bot_mouse_pos = self._get_mouse().position()
+                module_logger.info(
+                    "BotWorker: initial mouse position = (%s, %s).",
+                    self.last_bot_mouse_pos.x,
+                    self.last_bot_mouse_pos.y,
+                )
+            module_logger.info("BotWorker: before-paint site counter sync...")
             pre_reading = self._sync_site_counter(
                 "before_paint",
                 message_queue,
                 auto_sync_enabled=auto_sync_enabled,
                 generation=generation,
             )
+            module_logger.info("BotWorker: before-paint sync complete.")
             effective_limit = settings.get("pixel_limit")
             manual_override = bool(settings.get("manual_limit_override", False))
 
@@ -853,7 +877,20 @@ class BotWorker:
     ) -> int:
         """Select a palette swatch and click all planned canvas coordinates for one color."""
         px, py = entry.swatch_point
+        module_logger.info(
+            "BotWorker: painting %s (swatch at (%d, %d), %d pixel(s) planned).",
+            entry.color_name,
+            px,
+            py,
+            len(entry.targets),
+        )
+        module_logger.info(
+            "BotWorker: selecting palette color (clicking swatch at (%d, %d))...",
+            px,
+            py,
+        )
         self._bot_click(px, py)
+        module_logger.info("BotWorker: palette swatch clicked.")
 
         if self._sleep_interruptibly(self._palette_switch_delay):
             return total_pixels_painted
@@ -885,10 +922,22 @@ class BotWorker:
             if self._should_stop() or self._check_mouse_movement():
                 break
 
+            module_logger.info(
+                "BotWorker: clicking canvas pixel %d at (%d, %d)...",
+                pos_i + 1,
+                click_x,
+                click_y,
+            )
             self._bot_click(click_x, click_y)
             if callable(record_fn):
                 record_fn(map_pos, target_bgr)
             total_pixels_painted += 1
+            module_logger.info(
+                "BotWorker: painted pixel %d (%d/%d).",
+                pos_i + 1,
+                total_pixels_painted,
+                pixel_limit,
+            )
 
             if total_pixels_painted % CHECKPOINT_INTERVAL_PIXELS == 0:
                 self._flush_checkpoint("in_progress")

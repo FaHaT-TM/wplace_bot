@@ -24,7 +24,12 @@ from core.paint_speed import (
     list_painting_modes,
     resolve_painting_mode,
 )
-from core.site_counter import read_site_pixel_counter
+from core.site_counter import SITE_COUNTER_TIMEOUT_SECONDS, read_site_pixel_counter
+
+# Hard backstop for the sync worker: the inner read is internally
+# deadline-bounded, but this extra buffer guarantees the worker abandons a
+# fully stalled read and reports an error instead of leaving the UI stuck.
+SITE_COUNTER_SYNC_BACKSTOP_SECONDS: float = SITE_COUNTER_TIMEOUT_SECONDS + 30.0
 from gui.theme import (
     CARD_STYLE,
     COLORS,
@@ -598,30 +603,58 @@ class ControlTab:
             )
 
         def _worker() -> None:
+            result_holder: dict[str, Any] = {}
+
+            def _read() -> None:
+                try:
+                    result_holder["reading"] = read_site_pixel_counter(
+                        data_manager=self.data_manager,
+                        phase=phase,
+                    )
+                except Exception as exc:  # noqa: BLE001 - never crash the worker
+                    result_holder["error"] = str(exc)
+
             try:
-                reading = read_site_pixel_counter(
-                    data_manager=self.data_manager,
-                    phase=phase,
-                )
-                msg_queue.put(
-                    {
-                        "type": "site_limit_synced",
-                        "reading": reading,
-                        "phase": phase,
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001 - surface in Log, never crash
-                self.log_message(
-                    f"Site counter sync failed: {exc}"
-                )
-                msg_queue.put(
-                    {
-                        "type": "site_limit_synced",
-                        "reading": None,
-                        "phase": phase,
-                        "error": str(exc),
-                    }
-                )
+                # Run the (already internally deadline-bounded) read in an inner
+                # daemon thread with a hard backstop timeout. If anything inside
+                # still stalls, we abandon it and report an error instead of
+                # leaving the label stuck on "Reading screen..." forever.
+                inner = threading.Thread(target=_read, daemon=True)
+                inner.start()
+                inner.join(timeout=SITE_COUNTER_SYNC_BACKSTOP_SECONDS)
+                if inner.is_alive():
+                    self.log_message(
+                        "Site counter sync timed out and was stopped."
+                    )
+                    msg_queue.put(
+                        {
+                            "type": "site_limit_synced",
+                            "reading": None,
+                            "phase": phase,
+                            "error": "Site counter sync timed out.",
+                        }
+                    )
+                else:
+                    reading = result_holder.get("reading")
+                    error = result_holder.get("error")
+                    if error is not None:
+                        self.log_message(f"Site counter sync failed: {error}")
+                        msg_queue.put(
+                            {
+                                "type": "site_limit_synced",
+                                "reading": None,
+                                "phase": phase,
+                                "error": error,
+                            }
+                        )
+                    else:
+                        msg_queue.put(
+                            {
+                                "type": "site_limit_synced",
+                                "reading": reading,
+                                "phase": phase,
+                            }
+                        )
             finally:
                 # Always clear the in-progress flag so a later sync/stop is not
                 # blocked by a worker that errored or was abandoned.
