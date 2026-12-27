@@ -343,6 +343,13 @@ def _make_control_tab(monkeypatch: pytest.MonkeyPatch) -> Any:
         painted_count = 40
         total_to_paint = 100
         current_color_name = "Red"
+        _generation = 0
+
+        def reset_stop_state(self) -> None:
+            pass
+
+        def supersede(self) -> None:
+            self._generation = 1
 
     tab.bot_worker = _Worker()
     tab.main_window = types.SimpleNamespace(
@@ -353,6 +360,14 @@ def _make_control_tab(monkeypatch: pytest.MonkeyPatch) -> Any:
         has_resumable_progress=lambda: False,
         get_progress_summary=lambda: {"painted": 0, "total_grid": 0},
     )
+    # Button stubs (configure is a no-op) for _update_start_button_state etc.
+    for _btn_name in ("start_btn", "dry_run_btn", "stop_btn", "resume_btn", "reset_progress_btn"):
+        setattr(
+            tab,
+            _btn_name,
+            types.SimpleNamespace(configure=lambda **_kw: None, state="normal"),
+        )
+    tab.session_info_label = types.SimpleNamespace(configure=lambda **_kw: None)
     return tab
 
 
@@ -493,6 +508,9 @@ def test_start_bot_after_stop_clears_flags() -> None:
     assert worker._stop_event.is_set() is False
     assert worker.mouse_moved is False
     assert worker.is_running is True
+    # Stop the worker immediately so the spawned thread does no real work
+    # (keeps the test deterministic in headless environments).
+    worker.stop_bot()
     if worker.thread is not None:
         worker.thread.join(timeout=5.0)
 
@@ -527,7 +545,13 @@ def test_launch_run_resets_stop_state_before_supersede(
         save_user_settings=lambda: None,
     )
     tab.reanalyze_var = types.SimpleNamespace(get=lambda: False)
-    tab.data_manager = types.SimpleNamespace(has_analysis_data=lambda: True)
+    tab.data_manager = types.SimpleNamespace(
+        has_analysis_data=lambda: True,
+        has_regions=lambda: True,
+        pixel_map={(0, 0): {"pixel_color": (255, 255, 255)}},
+        color_position_map={(255, 255, 255): (0, 0)},
+        pixel_size=10,
+    )
     tab._validate_pixel_limit_for_start = lambda: 100
     tab._prepare_bot_start = lambda *, dry_run: None
     tab._execute_bot_start = lambda *, dry_run: None
@@ -545,9 +569,10 @@ def test_on_bot_worker_finished_resets_stuck_stopping_status(
     """The worker's ``finally`` safety net must clear a stuck "Stopping..." status."""
     tab = _make_control_tab(monkeypatch)
     # Simulate the stuck status left by an emergency stop whose bot_complete
-    # was dropped as stale.
+    # was dropped as stale. is_running is False (Stop already reset it), so
+    # the finished handler proceeds to reset the status.
     tab.status_label.configure(text="Stopping...")
-    tab.main_window.is_running = True
+    tab.main_window.is_running = False
 
     tab.on_bot_worker_finished(generation=None)
 
@@ -560,7 +585,7 @@ def test_on_bot_worker_finished_preserves_specific_status(
     """A specific completion status must NOT be clobbered by the safety net."""
     tab = _make_control_tab(monkeypatch)
     tab.status_label.configure(text="Stopped by user (42 pixels)")
-    tab.main_window.is_running = True
+    tab.main_window.is_running = False
 
     tab.on_bot_worker_finished(generation=None)
 
@@ -591,6 +616,133 @@ def test_mouse_cancel_threshold_is_at_least_15() -> None:
     from core.bot_worker import MOUSE_CANCEL_THRESHOLD_PX
 
     assert MOUSE_CANCEL_THRESHOLD_PX >= 15
+
+
+# ---------------------------------------------------------------------------
+# Start pipeline: region validation, auto-analysis, direct paint
+# ---------------------------------------------------------------------------
+
+
+def _make_dm(has_regions: bool, has_analysis: bool) -> types.SimpleNamespace:
+    dm = types.SimpleNamespace(
+        has_regions=lambda: has_regions,
+        has_analysis_data=lambda: has_analysis,
+    )
+    if has_analysis:
+        dm.pixel_map = {(0, 0): {"pixel_color": (255, 255, 255)}}
+        dm.color_position_map = {(255, 255, 255): (0, 0)}
+        dm.pixel_size = 10
+    else:
+        dm.pixel_map = None
+        dm.color_position_map = None
+        dm.pixel_size = None
+    return dm
+
+
+def _make_launch_tab(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    has_regions: bool,
+    has_analysis: bool,
+    reanalyze: bool = False,
+) -> Any:
+    """Build a ControlTab wired for _launch_run testing with recorded calls."""
+    tab = _make_control_tab(monkeypatch)
+    logged: list[str] = []
+    analyzed: list[str] = []
+    executed: list[str] = []
+
+    tab.data_manager = _make_dm(has_regions, has_analysis)
+    tab.reanalyze_var = types.SimpleNamespace(get=lambda: reanalyze)
+    tab.log_message = lambda msg: logged.append(msg)
+    tab._validate_pixel_limit_for_start = lambda: 100
+    tab._prepare_bot_start = lambda *, dry_run: setattr(
+        tab.main_window, "is_running", True
+    )
+    tab._execute_bot_start = lambda *, dry_run: executed.append("start")
+
+    setup_tab = types.SimpleNamespace(
+        _analyze_regions=lambda: analyzed.append("analyze"),
+    )
+    tab.main_window = types.SimpleNamespace(
+        is_running=False,
+        root=_Root(),
+        setup_tab=setup_tab,
+        analysis_worker=None,
+        save_user_settings=lambda: None,
+        get_enabled_colors=list,
+    )
+    tab._launch_calls = {"logged": logged, "analyzed": analyzed, "executed": executed}
+    return tab
+
+
+def test_launch_run_aborts_when_no_regions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No regions -> Log warning + status, no start, no analysis, no hang."""
+    tab = _make_launch_tab(monkeypatch, has_regions=False, has_analysis=False)
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    calls = tab._launch_calls
+    assert any("select Canvas and Palette regions" in m for m in calls["logged"])
+    assert "select Canvas and Palette regions" in tab.status_label.text
+    assert calls["analyzed"] == []
+    assert calls["executed"] == []
+    assert tab.main_window.is_running is False
+
+
+def test_launch_run_auto_analyzes_when_regions_loaded_but_no_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regions loaded but no analysis -> auto-run analysis before painting."""
+    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=False)
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    calls = tab._launch_calls
+    assert any(
+        "Canvas & Palette not analyzed yet" in m for m in calls["logged"]
+    )
+    assert calls["analyzed"] == ["analyze"]
+    assert calls["executed"] == []
+    assert tab._pending_start_after_analysis is True
+    assert tab.main_window.is_running is True
+
+
+def test_launch_run_paints_directly_when_analysis_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regions + analysis ready, no reanalyze -> paint directly, no analysis."""
+    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=True)
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    calls = tab._launch_calls
+    assert calls["analyzed"] == []
+    assert calls["executed"] == ["start"]
+    assert tab._pending_start_after_analysis is False
+
+
+def test_abort_start_no_analysis_resets_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_abort_start_no_analysis`` clears pending flags and unblocks buttons."""
+    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=False)
+    tab._pending_start_after_analysis = True
+    tab.main_window.is_running = True
+
+    tab._abort_start_no_analysis("Setup tab unavailable")
+
+    assert tab._pending_start_after_analysis is False
+    assert tab.main_window.is_running is False
+    assert "Setup tab unavailable" in tab.status_label.text
+
+
+def test_has_pending_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``has_pending_start`` reflects the pending-start flags."""
+    tab = _make_launch_tab(monkeypatch, has_regions=True, has_analysis=True)
+    assert tab.has_pending_start() is False
+    tab._pending_start_after_analysis = True
+    assert tab.has_pending_start() is True
 
 
 def _drain(q: queue.Queue[dict[str, Any]]) -> list[dict[str, Any]]:

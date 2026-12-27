@@ -547,6 +547,27 @@ class PlaceBotGUI:
         self._last_completed_analysis_generation = generation
         if self.setup_tab:
             self.setup_tab.on_analysis_complete(message)
+
+        pixel_count = int(message.get("pixel_count", 0) or 0)
+        colors_found = int(message.get("colors_found", 0) or 0)
+
+        # If a start is pending and the analysis found no pixels/colors, abort
+        # the start cleanly instead of launching an empty paint loop.
+        if (
+            self.control_tab
+            and self.control_tab.has_pending_start()
+            and (pixel_count <= 0 or colors_found <= 0)
+        ):
+            error = (
+                f"Analysis completed but found {pixel_count} pixels and "
+                f"{colors_found} colors. Cannot start painting without "
+                "analysis data."
+            )
+            self.control_tab.on_analysis_error(error)
+            self.logger.analysis_error(error)
+            self.update_status(f"Analysis failed: {error}", "error")
+            return
+
         if self.control_tab:
             self.control_tab.enable_start_button()
         if self.preview_tab:

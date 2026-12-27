@@ -829,53 +829,97 @@ class ControlTab:
 
         should_reanalyze = bool(self.reanalyze_var.get()) and not force_no_reanalyze
 
-        if should_reanalyze:
-            has_regions_fn = getattr(self.data_manager, "has_regions", None)
-            if callable(has_regions_fn) and not has_regions_fn():
-                messagebox.showerror(
-                    "Regions Not Selected",
-                    "Please select both Canvas and Palette regions before starting.\n\n"
-                    "Go to Setup tab → Select Canvas & Select Palette.",
-                )
-                return
+        # --- 1. Region validation (Fix #3): if no regions at all, abort
+        # cleanly with a Log message + status instead of entering a stuck
+        # "Painting..." state or hanging on an empty paint loop.
+        if not self._data_manager_has_regions():
+            self.log_message(
+                "Please select Canvas and Palette regions on the Setup tab first."
+            )
+            self.status_label.configure(
+                text="Please select Canvas and Palette regions on the Setup tab first"
+            )
+            self._update_start_button_state()
+            self.refresh_session_status()
+            return
 
-            if self.main_window.setup_tab and hasattr(
-                self.main_window.setup_tab, "_analyze_regions"
-            ):
-                action_label = "dry-run preview" if dry_run else "painting"
-                self.log_message(f"Starting reanalysis before {action_label}...")
-                self._pending_start_after_analysis = not dry_run
-                self._pending_dry_run_after_analysis = dry_run
-                self._prepare_bot_start(dry_run=dry_run)
-                self.main_window.setup_tab._analyze_regions()
-            else:
-                messagebox.showerror(
-                    "Analysis Error",
-                    "Cannot perform reanalysis.\n\n"
-                    "Possible solutions:\n"
-                    "• Go to Setup tab and run analysis manually\n"
-                    "• Uncheck 'Reanalyze before starting' option\n"
-                    "• Restart the application",
-                )
-        else:
-            if not self.data_manager.has_analysis_data():
-                messagebox.showerror(
-                    "No Analysis Data",
-                    "Analysis is required before starting.\n\n"
-                    "Please choose one of these options:\n\n"
-                    "1. Check 'Reanalyze before starting' (recommended)\n"
-                    "2. Go to Setup tab → Select regions → Run analysis\n\n"
-                    "The bot needs to know where to paint and what colors are available.",
-                )
-                return
-            if force_no_reanalyze:
+        # --- 2. Analysis readiness + automatic analysis (Fix #1 & #2):
+        # Check that pixel map, pixel size and palette colors are in memory.
+        # If analysis data is missing but regions are loaded, run analysis
+        # automatically before painting instead of starting an empty loop.
+        has_analysis = self._has_ready_analysis_data()
+        need_analysis = should_reanalyze or not has_analysis
+        if need_analysis:
+            action_label = "dry-run preview" if dry_run else "painting"
+            if not has_analysis:
                 self.log_message(
-                    "Resuming from saved session progress without reanalysis..."
+                    "Canvas & Palette not analyzed yet — running automatic "
+                    "analysis before painting..."
                 )
-            self._pending_start_after_analysis = False
-            self._pending_dry_run_after_analysis = False
+            elif should_reanalyze:
+                self.log_message(f"Starting reanalysis before {action_label}...")
+            self._pending_start_after_analysis = not dry_run
+            self._pending_dry_run_after_analysis = dry_run
             self._prepare_bot_start(dry_run=dry_run)
-            self._execute_bot_start(dry_run=dry_run)
+            setup_tab = getattr(self.main_window, "setup_tab", None)
+            if setup_tab is not None and hasattr(setup_tab, "_analyze_regions"):
+                setup_tab._analyze_regions()
+            else:
+                # Cannot run analysis -> abort cleanly, unblock buttons.
+                self._abort_start_no_analysis(
+                    "Cannot run analysis: Setup tab is unavailable."
+                )
+            return
+
+        # --- 3. Analysis ready, no reanalysis needed -> paint directly.
+        if force_no_reanalyze:
+            self.log_message(
+                "Resuming from saved session progress without reanalysis..."
+            )
+        self._pending_start_after_analysis = False
+        self._pending_dry_run_after_analysis = False
+        self._prepare_bot_start(dry_run=dry_run)
+        self._execute_bot_start(dry_run=dry_run)
+
+    def _data_manager_has_regions(self) -> bool:
+        """Return True if both Canvas and Palette regions are set."""
+        has_regions_fn = getattr(self.data_manager, "has_regions", None)
+        if callable(has_regions_fn):
+            return bool(has_regions_fn())
+        return (
+            getattr(self.data_manager, "canvas_region", None) is not None
+            and getattr(self.data_manager, "palette_region", None) is not None
+        )
+
+    def _has_ready_analysis_data(self) -> bool:
+        """Return True if pixel map, pixel size and palette colors are ready."""
+        dm = self.data_manager
+        return (
+            getattr(dm, "pixel_map", None) is not None
+            and getattr(dm, "color_position_map", None) is not None
+            and getattr(dm, "pixel_size", None) is not None
+        )
+
+    def has_pending_start(self) -> bool:
+        """Return True if a start is waiting for analysis to complete."""
+        return bool(
+            getattr(self, "_pending_start_after_analysis", False)
+            or getattr(self, "_pending_dry_run_after_analysis", False)
+        )
+
+    def _abort_start_no_analysis(self, reason: str) -> None:
+        """Abort a start cleanly: reset pending flags, unblock buttons, log."""
+        self._pending_start_after_analysis = False
+        self._pending_dry_run_after_analysis = False
+        self.main_window.is_running = False
+        if self.stop_btn is not None:
+            self.stop_btn.configure(state="disabled")
+        self._stop_ui_poll()
+        self._update_start_button_state()
+        self.refresh_session_status()
+        self._reset_progress_bar()
+        self.status_label.configure(text=f"Analysis required: {reason}")
+        self.log_message(f"Start aborted: {reason}")
 
     def _stop_bot(self) -> None:
         """Immediately halt reanalysis and/or active painting (Emergency Stop).
@@ -1204,9 +1248,12 @@ class ControlTab:
         self.main_window.is_running = False
         if self.stop_btn is not None:
             self.stop_btn.configure(state="disabled")
+        self._stop_ui_poll()
         self._update_start_button_state()
         self.refresh_session_status()
+        self._reset_progress_bar()
         self.status_label.configure(text=f"Analysis failed: {error_message}")
+        self.log_message(f"Analysis failed: {error_message}")
 
     def on_dry_run_complete(
         self,
