@@ -39,6 +39,15 @@ MOUSE_CANCEL_THRESHOLD_PX: int = 10
 PALETTE_SWITCH_DELAY_SECONDS: float = 0.2
 PROGRESS_UPDATE_INTERVAL: int = 10
 BOT_STALL_SECONDS: float = 90.0
+# Minimum interval between site-counter captures during an active painting
+# run. Each capture creates GDI handles (ImageGrab/mss) and a short-lived
+# daemon thread; without throttling, repeated captures during a long run
+# exhaust GDI handles and stall the paint loop (observed at ~1000 pixels on
+# Windows). Keep captures to <=1 per this interval while painting.
+AUTO_SYNC_MIN_INTERVAL_S: float = 2.5
+# Interval at which the worker logs a per-pixel line (keeps the log useful
+# without flooding file/console I/O on every single click).
+PER_PIXEL_LOG_INTERVAL: int = 50
 # Hard timeout for a single blocking mouse-backend call (backend init,
 # position() baseline). A hung ctypes/pyautogui call must be abandoned so the
 # worker can report the exact failing line instead of stalling forever.
@@ -138,6 +147,20 @@ class BotWorker:
         self.logger = get_logger()
         self.last_bot_mouse_pos: MousePoint | None = None
         self.mouse_moved: bool = False
+        # Thread-safe UI state: the worker writes these (plain attribute
+        # assignments are GIL-atomic) and the Tkinter main thread polls them
+        # on a timer instead of being spammed with per-pixel ``after(0)``
+        # calls. The progress bar / counter read these directly.
+        self.painted_count: int = 0
+        self.total_to_paint: int = 0
+        # Current color being painted (read by the UI poll timer for the
+        # status text). Plain string assignment is GIL-atomic.
+        self.current_color_name: str = ""
+        # Monotonic timestamp of the last site-counter sync, used to throttle
+        # auto-sync during an active painting run (<=1 capture per
+        # AUTO_SYNC_MIN_INTERVAL_S) so background capture does not leak GDI
+        # handles / threads and starve the paint loop.
+        self._last_sync_monotonic: float = 0.0
         # Monotonic generation token: bumped on every start so a stuck
         # previous run can be superseded instead of silently blocking the UI.
         self._generation: int = 0
@@ -167,6 +190,26 @@ class BotWorker:
         """
         reading: SiteCounterReading | None = None
         try:
+            # Throttle auto-sync captures during an active painting run so
+            # background screen capture (which allocates GDI handles even
+            # with the persistent mss instance) cannot starve the paint loop
+            # or spawn a flood of short-lived capture threads. Manual/forced
+            # syncs (phase "manual") always run.
+            if (
+                auto_sync_enabled
+                and self.is_running
+                and phase != "manual"
+            ):
+                now_mono = time.monotonic()
+                if now_mono - self._last_sync_monotonic < AUTO_SYNC_MIN_INTERVAL_S:
+                    module_logger.debug(
+                        "Site counter sync (%s): throttled (last sync %.1fs ago).",
+                        phase,
+                        now_mono - self._last_sync_monotonic,
+                    )
+                    return None
+                self._last_sync_monotonic = now_mono
+
             if self._counter_provider is not None:
                 module_logger.debug("Site counter sync (%s): using provider.", phase)
                 reading = self._counter_provider(phase)
@@ -894,6 +937,12 @@ class BotWorker:
                 f"click delay {get_effective_click_delay_ms(self._paint_mode, plan.click_delay_ms)}ms)",
             )
 
+            # Expose thread-safe progress state for the UI poll timer. The
+            # UI reads painted_count/total_to_paint on its own 100-150ms timer
+            # instead of being spammed with per-pixel after(0) calls.
+            self.total_to_paint = max(1, int(plan.pixel_limit))
+            self.painted_count = 0
+
             # Capture the mouse-movement-cancel baseline lazily, right before
             # the first paint action, with a hard timeout + log. This is the
             # exact call that used to stall the worker before any visible log.
@@ -1040,8 +1089,16 @@ class BotWorker:
         message_queue: queue.Queue[dict[str, Any]],
         generation: int,
     ) -> int:
-        """Select a palette swatch and click all planned canvas coordinates for one color."""
+        """Select a palette swatch and click all planned canvas coordinates for one color.
+
+        Per-pixel work is kept minimal: the worker only updates the
+        thread-safe ``painted_count`` (read by the UI poll timer) and logs /
+        enqueues a progress message every ``PER_PIXEL_LOG_INTERVAL`` pixels.
+        The stop event is checked before every action so Emergency Stop and
+        ESC interrupt the run instantly.
+        """
         px, py = entry.swatch_point
+        self.current_color_name = entry.color_name
         _forced_log(
             module_logger,
             f"painting {entry.color_name} (swatch at ({px}, {py}), "
@@ -1063,6 +1120,7 @@ class BotWorker:
             self._paint_mode, delay_ms
         )
 
+        # Initial progress + status for this color entry.
         progress = (total_pixels_painted / pixel_limit) * 100
         self._note_progress()
         message_queue.put(
@@ -1081,32 +1139,31 @@ class BotWorker:
         target_bgr = (entry.rgb[2], entry.rgb[1], entry.rgb[0])
         target_len = len(entry.targets)
         for pos_i, (map_pos, (click_x, click_y)) in enumerate(entry.targets):
+            # Check stop BEFORE every action so Stop/ESC interrupts instantly.
             if self._should_stop() or self._check_mouse_movement():
                 break
 
-            _forced_log(
-                module_logger,
-                f"clicking canvas pixel {pos_i + 1} at ({click_x}, {click_y})...",
-            )
             self._bot_click(click_x, click_y)
             if callable(record_fn):
                 record_fn(map_pos, target_bgr)
             total_pixels_painted += 1
-            _forced_log(
-                module_logger,
-                f"painted pixel {pos_i + 1} ({total_pixels_painted}/{pixel_limit}).",
-            )
+            # Thread-safe progress state for the UI poll timer (no per-pixel
+            # after(0) spam). GIL-atomic int assignment.
+            self.painted_count = total_pixels_painted
+            self._note_progress()
 
-            if total_pixels_painted % CHECKPOINT_INTERVAL_PIXELS == 0:
-                self._flush_checkpoint("in_progress")
-
-            if (pos_i + 1) % PROGRESS_UPDATE_INTERVAL == 0 or pos_i == target_len - 1:
-                progress = (total_pixels_painted / pixel_limit) * 100
-                self._note_progress()
+            # Throttled per-pixel logging + progress message (every N pixels)
+            # to avoid flooding file/console I/O and the message queue.
+            if (pos_i + 1) % PER_PIXEL_LOG_INTERVAL == 0 or pos_i == target_len - 1:
+                _forced_log(
+                    module_logger,
+                    f"painted pixel {pos_i + 1} ({total_pixels_painted}/{pixel_limit}).",
+                )
+                pct = (total_pixels_painted / pixel_limit) * 100
                 message_queue.put(
                     {
                         "type": "progress",
-                        "progress": progress,
+                        "progress": pct,
                         "status": (
                             f"Painting {entry.color_name}... "
                             f"({total_pixels_painted}/{pixel_limit})"
@@ -1117,6 +1174,9 @@ class BotWorker:
                 self.logger.bot_progress(
                     total_pixels_painted, pixel_limit, entry.color_name
                 )
+
+            if total_pixels_painted % CHECKPOINT_INTERVAL_PIXELS == 0:
+                self._flush_checkpoint("in_progress")
 
             if total_pixels_painted >= pixel_limit:
                 break

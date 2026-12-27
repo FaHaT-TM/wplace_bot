@@ -1,0 +1,444 @@
+"""Regression tests for the v1.0.26 hang-after-~1000-pixels and progress-bar fixes.
+
+Covers the four root causes:
+1. GDI/resource leak from per-call screen capture -> persistent ``mss`` instance.
+2. UI main-thread overload from per-pixel ``after(0)`` progress -> thread-safe
+   worker state + main-thread poll.
+3. CTkProgressBar never filling -> determinate mode + poll-driven ``.set()``.
+4. Instant Stop/ESC -> ``stop_event`` checked before every action and
+   ``stop_event.wait()`` instead of ``time.sleep``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import queue
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.bot_worker import (
+    AUTO_SYNC_MIN_INTERVAL_S,
+    PER_PIXEL_LOG_INTERVAL,
+    BotWorker,
+)
+from core.data_manager import DataManager
+from core.paint_planner import ColorPlanEntry
+from core.screen_capture import (
+    PyAutoGUIScreenCapturer,
+    close_mss_sct,
+    get_mss_sct,
+)
+
+COLORS_JSON_PATH = str(Path(__file__).resolve().parent.parent / "colors.json")
+
+
+class _FakeMouse:
+    """Records clicks; reports a stable cursor so move-to-cancel never fires."""
+
+    def __init__(self) -> None:
+        self.clicks: list[tuple[int, int]] = []
+        self._pos = types.SimpleNamespace(x=100, y=100)
+
+    def position(self) -> types.SimpleNamespace:
+        return self._pos
+
+    def moveTo(self, x: int, y: int, **_kw: Any) -> None:
+        self._pos = types.SimpleNamespace(x=x, y=y)
+
+    def click(self, *_a: Any, **_kw: Any) -> None:
+        self.clicks.append((self._pos.x, self._pos.y))
+
+
+def _make_worker(mouse: _FakeMouse | None = None) -> BotWorker:
+    dm = DataManager(colors_file=COLORS_JSON_PATH, settings_file="/tmp/_test_settings.json")
+    return BotWorker(dm, mouse_controller=mouse or _FakeMouse(), palette_switch_delay=0.0)
+
+
+def _make_entry(target_count: int) -> ColorPlanEntry:
+    targets = tuple(
+        ((i, i), (200 + i, 300 + i)) for i in range(target_count)
+    )
+    return ColorPlanEntry(
+        color_id=7,
+        color_name="Red",
+        rgb=(237, 28, 36),
+        premium=False,
+        swatch_point=(110, 710),
+        matched_count=target_count,
+        planned_count=target_count,
+        deferred_by_limit_count=0,
+        targets=targets,
+        deferred_positions=(),
+        estimated_seconds=0.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fix 1: persistent mss capture instance (GDI leak)
+# ---------------------------------------------------------------------------
+
+
+def test_get_mss_sct_returns_persistent_singleton() -> None:
+    """``get_mss_sct`` must return the SAME instance across calls (one creation)."""
+    close_mss_sct()
+    first = get_mss_sct()
+    second = get_mss_sct()
+    # Either mss is unavailable (None) or the same instance is reused.
+    assert first is second
+    close_mss_sct()
+
+
+def test_screenshot_capturer_has_close_method() -> None:
+    """The capturer exposes ``close()`` to release the persistent mss instance."""
+    capturer = PyAutoGUIScreenCapturer()
+    assert callable(getattr(capturer, "close", None))
+
+
+# ---------------------------------------------------------------------------
+# Fix 2: thread-safe worker state + throttled progress (no per-pixel spam)
+# ---------------------------------------------------------------------------
+
+
+def test_paint_planned_entry_updates_thread_safe_state() -> None:
+    """``_paint_planned_entry`` writes ``painted_count`` and ``total_to_paint``."""
+    worker = _make_worker()
+    worker.is_running = True
+    worker.total_to_paint = 5
+    worker.painted_count = 0
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+
+    painted = worker._paint_planned_entry(
+        entry=_make_entry(5),
+        total_pixels_painted=0,
+        pixel_limit=5,
+        delay_ms=0,
+        message_queue=msg_queue,
+        generation=1,
+    )
+
+    assert painted == 5
+    assert worker.painted_count == 5
+    assert worker.total_to_paint == 5
+    assert worker.current_color_name == "Red"
+
+
+def test_paint_planned_entry_throttles_progress_messages() -> None:
+    """Progress messages are throttled to every PER_PIXEL_LOG_INTERVAL pixels,
+    not enqueued once per pixel (which previously spammed the UI main thread)."""
+    worker = _make_worker()
+    worker.is_running = True
+    worker.total_to_paint = PER_PIXEL_LOG_INTERVAL * 3
+    worker.painted_count = 0
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+
+    n = PER_PIXEL_LOG_INTERVAL * 3
+    worker._paint_planned_entry(
+        entry=_make_entry(n),
+        total_pixels_painted=0,
+        pixel_limit=n,
+        delay_ms=0,
+        message_queue=msg_queue,
+        generation=1,
+    )
+
+    progress_msgs = [
+        m for m in _drain(msg_queue) if m["type"] == "progress"
+    ]
+    # Initial message + one per PER_PIXEL_LOG_INTERVAL block (not one per pixel).
+    assert len(progress_msgs) <= (n // PER_PIXEL_LOG_INTERVAL) + 1
+    assert len(progress_msgs) < n  # strictly fewer than per-pixel
+
+
+def test_auto_sync_interval_constant_is_bounded() -> None:
+    """Auto-sync during painting is throttled to <=1 capture per ~2-3 s."""
+    assert 2.0 <= AUTO_SYNC_MIN_INTERVAL_S <= 3.0
+
+
+# ---------------------------------------------------------------------------
+# Fix 4: instant Stop/ESC via stop_event
+# ---------------------------------------------------------------------------
+
+
+def test_stop_event_interrupts_sleep() -> None:
+    """``_sleep_interruptibly`` returns True immediately once stop is requested."""
+    worker = _make_worker()
+    worker.is_running = True
+    worker._stop_event.clear()
+    assert worker._sleep_interruptibly(5.0) is False
+    worker.stop_bot()
+    # After stop, the wait must return True immediately (no full timeout).
+    assert worker._sleep_interruptibly(5.0) is True
+    assert worker._should_stop() is True
+
+
+def test_paint_planned_entry_stops_when_stop_event_set() -> None:
+    """Setting the stop event mid-entry halts the loop before the next action."""
+    mouse = _FakeMouse()
+    worker = _make_worker(mouse)
+    worker.is_running = True
+    worker.total_to_paint = 100
+    worker.painted_count = 0
+
+    # Set the stop event before painting so the very first per-pixel check
+    # (and the palette-switch sleep) aborts the run.
+    worker.stop_bot()
+
+    painted = worker._paint_planned_entry(
+        entry=_make_entry(100),
+        total_pixels_painted=0,
+        pixel_limit=100,
+        delay_ms=0,
+        message_queue=queue.Queue(),
+        generation=1,
+    )
+    # The palette-switch sleep returns immediately on stop; no canvas clicks.
+    assert painted == 0
+    assert worker.painted_count == 0
+
+
+def test_stop_bot_sets_event_and_flag() -> None:
+    worker = _make_worker()
+    worker.is_running = True
+    worker._stop_event.clear()
+    worker.stop_bot()
+    assert worker._stop_event.is_set() is True
+    assert worker.is_running is False
+    assert worker.stopped_by_user is True
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: UI poll drives a determinate progress bar
+# ---------------------------------------------------------------------------
+
+
+class _FakeProgressBar:
+    def __init__(self) -> None:
+        self.mode: str | None = None
+        self.values: list[float] = []
+        self.stopped = False
+
+    def configure(self, **kw: Any) -> None:
+        if "mode" in kw:
+            self.mode = kw["mode"]
+
+    def set(self, value: float) -> None:
+        self.values.append(value)
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+class _FakeStatusLabel:
+    def __init__(self) -> None:
+        self.text: str | None = None
+
+    def configure(self, **kw: Any) -> None:
+        if "text" in kw:
+            self.text = kw["text"]
+
+
+class _Root:
+    def after(self, _ms: int, _cb: Any) -> int:
+        return 1
+
+    def after_cancel(self, _id: int) -> None:
+        return None
+
+
+class _FakeCTkWidget:
+    """Minimal stand-in for any CustomTkinter widget in headless tests."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def pack(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def grid(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def config(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def configure(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def bind(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def winfo_children(self) -> list[Any]:
+        return []
+
+    def destroy(self) -> None:
+        pass
+
+    def set(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+def _install_fake_tkinter(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Register headless tkinter/customtkinter modules for GUI unit testing."""
+    fake_tk = types.ModuleType("tkinter")
+    fake_ttk = types.ModuleType("tkinter.ttk")
+    fake_msgbox = types.ModuleType("tkinter.messagebox")
+    fake_tk.END = "end"  # type: ignore[attr-defined]
+    fake_tk.TclError = RuntimeError  # type: ignore[attr-defined]
+    fake_tk.ttk = fake_ttk  # type: ignore[attr-defined]
+    fake_tk.messagebox = fake_msgbox  # type: ignore[attr-defined]
+
+    fake_ctk = types.ModuleType("customtkinter")
+    for _ctk_name in (
+        "CTk",
+        "CTkFrame",
+        "CTkButton",
+        "CTkLabel",
+        "CTkSlider",
+        "CTkOptionMenu",
+        "CTkComboBox",
+        "CTkCheckBox",
+        "CTkSwitch",
+        "CTkScrollbar",
+        "CTkScrollableFrame",
+        "CTkTextbox",
+        "CTkProgressbar",
+        "CTkSegmentedButton",
+        "set_appearance_mode",
+        "set_default_color_theme",
+    ):
+        setattr(fake_ctk, _ctk_name, _FakeCTkWidget)
+    monkeypatch.setitem(sys.modules, "customtkinter", fake_ctk)
+    monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
+    monkeypatch.setitem(sys.modules, "tkinter.ttk", fake_ttk)
+    monkeypatch.setitem(sys.modules, "tkinter.messagebox", fake_msgbox)
+    for mod_name in [
+        "app",
+        "gui.tabs.control_tab",
+        "gui.tabs",
+        "gui.region_selector",
+        "gui",
+    ]:
+        monkeypatch.delitem(sys.modules, mod_name, raising=False)
+    return fake_tk
+
+
+def _make_control_tab(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Build a ControlTab with fake progress widgets and a fake worker/root."""
+    _install_fake_tkinter(monkeypatch)
+    control_mod = importlib.import_module("gui.tabs.control_tab")
+    tab = object.__new__(control_mod.ControlTab)  # type: ignore[misc]
+    tab.progress_bar = _FakeProgressBar()
+    tab.progress_var = types.SimpleNamespace(set=lambda v: None)
+    tab.status_label = _FakeStatusLabel()
+    tab._ui_poll_id = None
+    tab._ui_poll_running = False
+
+    class _Worker:
+        painted_count = 40
+        total_to_paint = 100
+        current_color_name = "Red"
+
+    tab.bot_worker = _Worker()
+    tab.main_window = types.SimpleNamespace(
+        is_running=True, root=_Root(), bot_worker=_Worker()
+    )
+    return tab
+
+
+def test_poll_ui_state_sets_determinate_progress_and_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_poll_ui_state`` sets a 0..1 fraction in determinate mode and a status text."""
+    tab = _make_control_tab(monkeypatch)
+    tab._poll_ui_state()
+
+    assert tab.progress_bar.mode == "determinate"
+    assert tab.progress_bar.values, "progress bar was not set"
+    fraction = tab.progress_bar.values[-1]
+    assert 0.0 <= fraction <= 1.0
+    assert fraction == pytest.approx(0.4, abs=0.01)
+    assert tab.status_label.text is not None
+    assert "Session progress: 40 / 100 pixels (40%)" in tab.status_label.text
+
+
+def test_poll_ui_state_clamps_fraction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """painted > total clamps to 1.0; painted 0 clamps to 0.0."""
+    tab = _make_control_tab(monkeypatch)
+    tab.bot_worker.painted_count = 150
+    tab.bot_worker.total_to_paint = 100
+    tab._poll_ui_state()
+    assert tab.progress_bar.values[-1] == pytest.approx(1.0)
+
+    tab.bot_worker.painted_count = 0
+    tab._poll_ui_state()
+    assert tab.progress_bar.values[-1] == pytest.approx(0.0)
+
+
+def test_poll_ui_state_skips_when_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    tab = _make_control_tab(monkeypatch)
+    tab.main_window.is_running = False
+    tab._poll_ui_state()
+    # No progress set when the run is not active.
+    assert tab.progress_bar.values == []
+
+
+def test_start_ui_poll_resets_to_zero_and_schedules(monkeypatch: pytest.MonkeyPatch) -> None:
+    tab = _make_control_tab(monkeypatch)
+    tab._start_ui_poll()
+    # start resets the bar to 0 and schedules a poll.
+    assert tab.progress_bar.values[-1] == 0.0
+    assert tab._ui_poll_id is not None
+    tab._stop_ui_poll()
+    assert tab._ui_poll_id is None
+
+
+def test_stop_bot_sets_stopping_status_and_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_stop_bot`` sets the worker stop event and shows 'Stopping...' immediately."""
+    tab = _make_control_tab(monkeypatch)
+
+    class _BotWorker:
+        _generation = 0
+
+        def supersede(self) -> None:
+            self._generation = 1
+
+        def stop_bot(self) -> None:
+            self._stop_event_set = True
+
+    bot_worker = _BotWorker()
+    tab.bot_worker = bot_worker
+    tab.main_window = types.SimpleNamespace(
+        is_running=True,
+        root=_Root(),
+        bot_worker=bot_worker,
+        analysis_worker=None,
+    )
+    tab.start_btn = types.SimpleNamespace(configure=lambda **_kw: None)
+    tab.resume_btn = types.SimpleNamespace(configure=lambda **_kw: None)
+    tab.reset_progress_btn = types.SimpleNamespace(configure=lambda **_kw: None)
+    tab.dry_run_btn = types.SimpleNamespace(configure=lambda **_kw: None)
+    tab.stop_btn = types.SimpleNamespace(configure=lambda **_kw: None)
+    # auto_sync_enabled property reads auto_sync_var (None -> False); leave unset.
+
+    def _refresh() -> None:
+        return None
+
+    tab.refresh_session_status = _refresh
+    tab._update_start_button_state = _refresh
+    tab.log_message = lambda _m: None
+    tab.request_site_limit_sync = lambda **_kw: None
+
+    tab._stop_bot()
+
+    assert getattr(bot_worker, "_stop_event_set", False) is True
+    assert tab.status_label.text == "Stopping..."
+
+
+def _drain(q: queue.Queue[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out

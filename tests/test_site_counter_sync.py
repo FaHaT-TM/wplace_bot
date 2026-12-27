@@ -1125,7 +1125,9 @@ def test_stop_bot_resets_ui_even_when_thread_alive(
     assert tab.dry_run_btn.state == "normal"
     assert tab.stop_btn.state == "disabled"
     assert tab.progress_var.get() == 0.0
-    assert "Stopped" in tab.status_label.text
+    # Stop shows "Stopping..." immediately; the final "Stopped by user" status
+    # is set by the worker's completion/finished handlers once the loop exits.
+    assert "Stopping" in tab.status_label.text
 
 
 def test_request_site_limit_sync_worker_logs_error_and_resets_flag(
