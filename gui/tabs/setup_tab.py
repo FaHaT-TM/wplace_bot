@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from collections.abc import Sequence
 from typing import Any
 
 import customtkinter as ctk
 
+from core.analysis_worker import MAX_ANALYSIS_SECONDS
 from core.config import MIN_COUNTER_REGION_DIMENSION
 from core.exceptions import RegionError
 from core.screen_capture import (
@@ -562,11 +564,76 @@ Two counter regions are optional (they override the built-in presets):
             self.analyze_btn.configure(state="disabled")
 
     def _analyze_regions(self) -> None:
-        """Run analysis in a separate thread."""
+        """Run analysis in a background thread with a guaranteed UI reset.
+
+        The whole analysis is wrapped in a strict ``try ... except ... finally``
+        so that — no matter how the worker thread ends (success, exception, or
+        a hang) — the ``finally`` block unblocks the Analyze button and resets
+        the flags via ``self.after(0, ...)`` on the Tkinter main thread. All
+        widget updates happen on the main thread; the worker never touches
+        CustomTkinter widgets directly (which would deadlock the UI).
+        """
+        if getattr(self, "is_analyzing", False):
+            return
+        self.is_analyzing = True
         self.analyze_btn.configure(state="disabled", text="Analyzing...")
         self.analysis_status.configure(text="Running analysis...")
         self.main_window.log_message("Starting analysis...")
-        self.analysis_worker.start_analysis(self.message_queue)
+
+        worker = self.analysis_worker
+        message_queue = self.message_queue
+        root = self.main_window.root
+
+        def _supervise() -> None:
+            error_text: str | None = None
+            try:
+                # Spawn the actual analysis worker thread (generation +
+                # watchdog are set up inside start_analysis). The worker
+                # saves the results (pixel map / pixel size / palette colors)
+                # into the data_manager — the same place Start Painting reads
+                # them from — before it reports completion.
+                worker.start_analysis(message_queue)
+                # Wait for the worker thread to finish so the results are saved
+                # before we reset the UI. Bounded so a hung worker cannot
+                # block this supervisor forever — the finally below still
+                # unblocks the button.
+                thread = worker.thread
+                if thread is not None:
+                    thread.join(timeout=MAX_ANALYSIS_SECONDS + 30.0)
+                # If the worker is still running after the budget, treat it as
+                # a hang so the UI is unblocked with a clear error.
+                if getattr(worker, "is_running", False):
+                    error_text = (
+                        "Analysis did not finish in time and was stopped."
+                    )
+            except Exception as exc:  # noqa: BLE001 - never let the thread die silently
+                error_text = str(exc)
+            finally:
+                # Guaranteed UI reset on the Tkinter main thread.
+                def _reset() -> None:
+                    self.is_analyzing = False
+                    # Only reset the button if it is still stuck in
+                    # "Analyzing..." — the message-driven
+                    # on_analysis_complete / on_analysis_error handlers may
+                    # have already reset it with a more detailed status.
+                    try:
+                        current_text = str(self.analyze_btn.cget("text"))
+                    except Exception:  # noqa: BLE001 - defensive UI read
+                        current_text = ""
+                    if current_text == "Analyzing..." or error_text is not None:
+                        self.analyze_btn.configure(
+                            state="normal", text="Analyze Canvas & Palette"
+                        )
+                        if error_text is not None:
+                            self.analysis_status.configure(
+                                text=f"Analysis failed: {error_text}"
+                            )
+                        else:
+                            self.analysis_status.configure(text="Analysis complete!")
+
+                root.after(0, _reset)
+
+        threading.Thread(target=_supervise, daemon=True).start()
 
     def _update_tolerance_label(self, value: str | float) -> None:
         """Update tolerance value display and save."""
