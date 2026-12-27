@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import tkinter as tk
 from tkinter import messagebox
 from typing import Any
 
 import customtkinter as ctk
+
+logger = logging.getLogger(__name__)
 
 from core.config import (
     DEFAULT_PIXEL_LIMIT,
@@ -42,6 +45,14 @@ from gui.theme import (
 
 DEBOUNCE_SAVE_MS: int = 500
 
+# Interval (ms) at which the Tkinter main thread polls thread-safe worker
+# state (painted_count / total_to_paint / current_color_name) to refresh the
+# progress bar and status. The worker never touches CTk widgets; it only
+# writes plain int/str attributes, and the main thread reads them here on a
+# 100 ms timer. This replaces the old per-pixel ``after(0)`` progress spam
+# that starved the UI main thread during long painting runs.
+UI_POLL_INTERVAL_MS: int = 100
+
 
 class ControlTab:
     """Control tab for running, resuming, simulating (Dry-Run), and stopping the bot."""
@@ -71,6 +82,8 @@ class ControlTab:
     _sync_in_progress: bool = False
     _pending_start_after_analysis: bool = False
     _pending_dry_run_after_analysis: bool = False
+    _ui_poll_id: Any = None
+    _ui_poll_running: bool = False
 
     def __init__(self, parent: Any, main_window: Any) -> None:
         """Initialize the bot control tab."""
@@ -90,6 +103,8 @@ class ControlTab:
         self._save_timer: Any = None
         self._pending_start_after_analysis: bool = False
         self._pending_dry_run_after_analysis: bool = False
+        self._ui_poll_id: Any = None
+        self._ui_poll_running: bool = False
 
         self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
@@ -156,6 +171,7 @@ class ControlTab:
         self.progress_bar = ctk.CTkProgressBar(
             status_frame,
             variable=self.progress_var,
+            mode="determinate",
             progress_color=COLORS["element"],
             corner_radius=6,
         )
@@ -880,6 +896,12 @@ class ControlTab:
         self.bot_worker.supersede()
         self.bot_worker.stop_bot()
 
+        # Stop the UI poll (the worker is stopping; do not keep refreshing).
+        self._stop_ui_poll()
+
+        # Reflect the requested stop immediately on the UI.
+        self.status_label.configure(text="Stopping...")
+
         # Reset the UI immediately on the main thread. A worker thread stuck in
         # a blocking call cannot be interrupted, so we must not wait for it to
         # finish before unblocking the controls and the progress bar.
@@ -898,11 +920,13 @@ class ControlTab:
         if getattr(self, "progress_var", None) is not None:
             self.progress_var.set(0.0)
 
+        # Status stays "Stopping..." until the worker's completion/finished
+        # handlers (on_bot_complete / on_bot_worker_finished) set the final
+        # "Stopped by user" status. Do not overwrite it here: the worker may
+        # still be mid-loop and will report its final tally shortly.
         if was_pending_analysis:
-            self.status_label.configure(text="Stopped")
             self.log_message("Operation canceled by user before painting started.")
         else:
-            self.status_label.configure(text="Stopped")
             self.log_message("Emergency Stop requested - bot halted.")
         if self.auto_sync_enabled:
             self.request_site_limit_sync(phase="stopped")
@@ -999,6 +1023,12 @@ class ControlTab:
         }
         self.bot_worker.start_bot(self.message_queue, config)
 
+        # Start the UI state poll timer: the worker writes thread-safe state
+        # (painted_count / total_to_paint), and the main thread refreshes the
+        # progress bar + status on a 100 ms timer instead of being spammed
+        # with per-pixel after(0) progress messages.
+        self._start_ui_poll()
+
         # Bot thread is now running — the pending-start flag must not survive
         # into a later Stop, otherwise a cancelled/errored run after the
         # start would still print "Operation canceled by user before painting
@@ -1054,6 +1084,106 @@ class ControlTab:
         """Reset the progress bar to zero (used on stop/complete/error)."""
         if getattr(self, "progress_var", None) is not None:
             self.progress_var.set(0.0)
+        if getattr(self, "progress_bar", None) is not None:
+            # Ensure determinate mode (never leave an indeterminate spinner).
+            try:
+                self.progress_bar.configure(mode="determinate")
+            except Exception:
+                logger.debug("Failed to set progress bar to determinate mode", exc_info=True)
+            try:
+                self.progress_bar.stop()
+            except Exception:
+                logger.debug("Failed to stop progress bar", exc_info=True)
+
+    def _poll_ui_state(self) -> None:
+        """Read thread-safe worker state and refresh the progress bar + status.
+
+        Runs on the Tkinter main thread on a 100 ms timer. The worker only
+        writes plain ``painted_count`` / ``total_to_paint`` /
+        ``current_color_name`` attributes (GIL-atomic); no CTk widget is
+        touched from the paint thread. This avoids per-pixel ``after(0)``
+        spam that previously starved the UI during long runs.
+        """
+        # Re-entrancy guard: a Tk ``after`` callback must not re-enter before
+        # the previous poll completes (some test doubles invoke the callback
+        # synchronously, which would otherwise recurse infinitely).
+        if self._ui_poll_running:
+            return
+        if not getattr(self.main_window, "is_running", False):
+            return
+        self._ui_poll_running = True
+        try:
+            worker = self.bot_worker
+            painted = int(getattr(worker, "painted_count", 0) or 0)
+            total = int(getattr(worker, "total_to_paint", 0) or 0)
+            color = str(getattr(worker, "current_color_name", "") or "")
+
+            if self.progress_bar is not None:
+                try:
+                    # Ensure determinate mode; set a 0..1 fraction.
+                    self.progress_bar.configure(mode="determinate")
+                    fraction = min(1.0, max(0.0, painted / total)) if total > 0 else 0.0
+                    self.progress_bar.set(fraction)
+                except Exception:
+                    logger.debug("Failed to update progress bar in poll", exc_info=True)
+
+            pct = (painted / total * 100.0) if total > 0 else 0.0
+            if self.status_label is not None:
+                try:
+                    prefix = f"Painting {color}... " if color else "Painting... "
+                    self.status_label.configure(
+                        text=f"{prefix}Session progress: {painted} / {total} pixels ({pct:.0f}%)"
+                    )
+                except Exception:
+                    logger.debug("Failed to update status label in poll", exc_info=True)
+
+            # Re-arm the poll while the run is active.
+            root = getattr(self.main_window, "root", None)
+            after_fn = getattr(root, "after", None) if root is not None else None
+            if callable(after_fn):
+                self._ui_poll_id = after_fn(UI_POLL_INTERVAL_MS, self._poll_ui_state)
+        finally:
+            self._ui_poll_running = False
+
+    def _start_ui_poll(self) -> None:
+        """Start the UI state poll timer for an active painting run."""
+        self._stop_ui_poll()
+        # Determine mode + reset to a clean 0 baseline before painting.
+        if self.progress_bar is not None:
+            try:
+                self.progress_bar.configure(mode="determinate")
+            except Exception:
+                logger.debug("Failed to set progress bar to determinate mode", exc_info=True)
+            try:
+                self.progress_bar.stop()
+            except Exception:
+                logger.debug("Failed to stop progress bar", exc_info=True)
+        if self.progress_var is not None:
+            self.progress_var.set(0.0)
+        if self.progress_bar is not None:
+            try:
+                self.progress_bar.set(0.0)
+            except Exception:
+                logger.debug("Failed to reset progress bar in poll start", exc_info=True)
+        root = getattr(self.main_window, "root", None)
+        after_fn = getattr(root, "after", None) if root is not None else None
+        if not callable(after_fn):
+            # No live Tk root (e.g. headless tests): skip scheduling the poll.
+            return
+        self._ui_poll_id = after_fn(UI_POLL_INTERVAL_MS, self._poll_ui_state)
+
+    def _stop_ui_poll(self) -> None:
+        """Stop the UI state poll timer (called on stop/complete/error)."""
+        poll_id = getattr(self, "_ui_poll_id", None)
+        if poll_id is not None:
+            root = getattr(self.main_window, "root", None)
+            after_cancel_fn = getattr(root, "after_cancel", None) if root is not None else None
+            if callable(after_cancel_fn):
+                try:
+                    after_cancel_fn(poll_id)
+                except Exception:
+                    logger.debug("Failed to cancel UI poll timer", exc_info=True)
+        self._ui_poll_id = None
 
     def on_analysis_error(self, error_message: str) -> None:
         """Reset running state and controls if reanalysis fails."""
@@ -1141,6 +1271,7 @@ class ControlTab:
             self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
         self._reset_progress_bar()
+        self._stop_ui_poll()
 
         if stopped_by_user:
             self.status_label.configure(text=f"Stopped by user ({total_painted} pixels)")
@@ -1181,6 +1312,7 @@ class ControlTab:
             self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
         self._reset_progress_bar()
+        self._stop_ui_poll()
         self.status_label.configure(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
 
@@ -1212,6 +1344,7 @@ class ControlTab:
             self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
         self._reset_progress_bar()
+        self._stop_ui_poll()
 
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""

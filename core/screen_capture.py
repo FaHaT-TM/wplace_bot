@@ -38,6 +38,48 @@ XRANDR_TIMEOUT_SECONDS: float = 1.0
 # hanging the whole app (and blocking every later analysis/Start).
 CAPTURE_TIMEOUT_SECONDS: float = 30.0
 
+# Persistent ``mss`` instance, created ONCE and reused for every capture.
+# ``ImageGrab.grab`` / ``pyautogui.screenshot`` allocate GDI handles and
+# ``PhotoImage`` objects per call; doing that on every pixel/sync during a
+# long painting run exhausts GDI handles and hard-stalls the paint loop
+# (observed at ~1000 pixels on Windows). ``mss`` reuses a single capture
+# context, drastically reducing per-capture handle churn. The instance is
+# lazily created on first use and released by ``close_mss_sct`` at shutdown.
+_MSS_SCT: Any = None
+_MSS_LOCK = threading.Lock()
+
+
+def get_mss_sct() -> Any:
+    """Return the module-level persistent ``mss.mss()`` instance (created once)."""
+    global _MSS_SCT
+    if _MSS_SCT is not None:
+        return _MSS_SCT
+    with _MSS_LOCK:
+        if _MSS_SCT is not None:
+            return _MSS_SCT
+        try:
+            import mss
+
+            # ``mss.mss()`` is deprecated in newer releases; prefer ``mss.MSS()``.
+            _MSS_SCT = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
+        except Exception as exc:  # noqa: BLE001 - mss unavailable; fall back
+            logger.debug("mss unavailable, falling back to ImageGrab/pyautogui: %s", exc)
+            return None
+    return _MSS_SCT
+
+
+def close_mss_sct() -> None:
+    """Release the persistent ``mss`` instance (called at app shutdown)."""
+    global _MSS_SCT
+    with _MSS_LOCK:
+        if _MSS_SCT is not None:
+            try:
+                _MSS_SCT.close()
+            except Exception:
+                logger.debug("Error closing mss instance", exc_info=True)
+            finally:
+                _MSS_SCT = None
+
 # Windows User32 system metric constants for virtual screen
 SM_XVIRTUALSCREEN: int = 76
 SM_YVIRTUALSCREEN: int = 77
@@ -493,7 +535,13 @@ def _grab_with_timeout(grab_fn: Any, *, timeout: float = CAPTURE_TIMEOUT_SECONDS
 
 
 class PyAutoGUIScreenCapturer:
-    """Default multi-monitor screen capturer backed by ``PIL.ImageGrab`` and ``pyautogui``."""
+    """Default multi-monitor screen capturer.
+
+    Uses a persistent ``mss`` instance (created once) for the fast path to
+    avoid per-capture GDI-handle churn, with ``PIL.ImageGrab`` /
+    ``pyautogui.screenshot`` as fallbacks for environments where ``mss``
+    is unavailable.
+    """
 
     def monitors(self) -> list[MonitorInfo]:
         """Return all currently connected monitors."""
@@ -506,19 +554,56 @@ class PyAutoGUIScreenCapturer:
         width, height = pyautogui.size()
         return (int(width), int(height))
 
+    def _grab_mss(self, region: tuple[int, int, int, int]) -> np.ndarray | None:
+        """Capture ``region`` via the persistent ``mss`` instance, or ``None`` if unavailable."""
+        sct = get_mss_sct()
+        if sct is None:
+            return None
+        try:
+            with _CAPTURE_LOCK:
+                raw = _grab_with_timeout(
+                    lambda: sct.grab(
+                        {"left": region[0], "top": region[1], "width": region[2], "height": region[3]}
+                    ),
+                    timeout=CAPTURE_TIMEOUT_SECONDS,
+                )
+        except TimeoutError as exc:
+            raise CaptureError(f"mss screen capture timed out for region {region}: {exc}") from exc
+        except Exception as exc:
+            logger.debug("mss capture failed for %s: %s", region, exc, exc_info=True)
+            return None
+
+        # mss returns BGRA bytes; convert to an RGB ndarray and release the
+        # temporary ScreenShot promptly so no per-capture image object leaks.
+        try:
+            arr = np.asarray(raw)
+        except Exception as exc:
+            logger.debug("mss capture produced invalid image for %s: %s", region, exc, exc_info=True)
+            return None
+        if arr.ndim == 3 and arr.shape[2] == 4:
+            arr = arr[:, :, :3][:, :, ::-1]
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            arr = arr[:, :, ::-1]
+        return np.ascontiguousarray(arr)
+
     def screenshot(self, region: tuple[int, int, int, int]) -> np.ndarray:
         """Capture a region screenshot across any connected monitor as an RGB ``numpy.ndarray``."""
         left, top, width, height = region
         bbox = (left, top, left + width, top + height)
 
+        # Primary path: persistent mss instance (low GDI churn). A timeout
+        # raises CaptureError (propagates); other failures return None and
+        # fall through to the ImageGrab/pyautogui fallback below.
+        mss_rgb = self._grab_mss(region)
+        if mss_rgb is not None and mss_rgb.size > 0:
+            return mss_rgb
+
+        # Fallback path: ImageGrab / pyautogui (bounded by a timeout so a
+        # stuck capture cannot hold _CAPTURE_LOCK forever).
         try:
             from PIL import ImageGrab
 
             try:
-                # Serialize full-desktop captures across threads (see
-                # _CAPTURE_LOCK) to avoid the concurrent-grab deadlock, and
-                # bound each grab with a timeout so a stuck capture cannot
-                # hold the lock forever.
                 with _CAPTURE_LOCK:
                     shot = _grab_with_timeout(
                         lambda: ImageGrab.grab(bbox=bbox, all_screens=True),
@@ -535,10 +620,9 @@ class PyAutoGUIScreenCapturer:
                 shot = shot.convert("RGB")
             return np.asarray(shot)
         except TimeoutError as exc:
-            # A stuck capture: fail fast and release _CAPTURE_LOCK (the `with`
-            # block already exited) so the app and later analyses can recover
-            # instead of hanging indefinitely.
-            raise CaptureError(f"Screen capture timed out for region {region}: {exc}") from exc
+            raise CaptureError(
+                f"Screen capture timed out for region {region}: {exc}"
+            ) from exc
         except (ImportError, NotImplementedError, OSError, ValueError):
             logger.debug(
                 "ImageGrab multi-screen capture unavailable for %s; falling back to pyautogui.",
@@ -561,6 +645,10 @@ class PyAutoGUIScreenCapturer:
         if hasattr(fallback_shot, "mode") and fallback_shot.mode != "RGB":
             fallback_shot = fallback_shot.convert("RGB")
         return np.asarray(fallback_shot)
+
+    def close(self) -> None:
+        """Release the persistent ``mss`` instance (called at app shutdown)."""
+        close_mss_sct()
 
 
 def _is_strict_int(value: Any) -> bool:
