@@ -588,7 +588,7 @@ def test_control_tab_stop_button_and_reanalyze_error_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ControlTab must block reanalyze without regions, recover on analysis error, and stop bot."""
-    shown_errors, _fake_tcl_error = _install_fake_tkinter(monkeypatch)
+    _shown_errors, _fake_tcl_error = _install_fake_tkinter(monkeypatch)
     control_tab_mod = importlib.import_module("gui.tabs.control_tab")
     ControlTab = control_tab_mod.ControlTab
 
@@ -639,11 +639,14 @@ def test_control_tab_stop_button_and_reanalyze_error_recovery(
             delay_var=types.SimpleNamespace(get=lambda: 15),
         ),
     )
-    tab.log_message = lambda msg: None
+    logged_messages: list[str] = []
+    tab.log_message = lambda msg: logged_messages.append(msg)
 
-    # A) Reanalyze checked, but regions NOT selected -> error shown, is_running stays False!
+    # A) Reanalyze checked, but regions NOT selected -> Log warning + status,
+    #    is_running stays False, buttons not locked.
     tab._start_bot()
-    assert len(shown_errors) == 1
+    assert any("select Canvas and Palette regions" in m for m in logged_messages)
+    assert "select Canvas and Palette regions" in tab.status_label.text
     assert tab.main_window.is_running is False
     assert tab.start_btn.state == "normal"
     assert tab.stop_btn.state == "disabled"

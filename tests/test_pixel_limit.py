@@ -435,7 +435,13 @@ def test_control_tab_entry_accepts_values_above_1000_up_to_5000_and_rejects_abov
     tab.start_btn = FakeStyleWidget(state="normal")
     tab.status_label = FakeStyleWidget(text="Ready")
     tab.reanalyze_var = types.SimpleNamespace(get=lambda: False)
-    tab.data_manager = types.SimpleNamespace(has_analysis_data=lambda: True)
+    tab.data_manager = types.SimpleNamespace(
+        has_analysis_data=lambda: True,
+        has_regions=lambda: True,
+        pixel_map={(0, 0): {"pixel_color": (255, 255, 255)}},
+        color_position_map={(255, 255, 255): (0, 0)},
+        pixel_size=10,
+    )
     tab.message_queue = queue.Queue()
     tab.bot_worker = types.SimpleNamespace(
         start_bot=lambda q, config: started_settings.append(config),
