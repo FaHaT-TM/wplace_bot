@@ -836,6 +836,24 @@ class ControlTab:
         bot_thread = getattr(self.bot_worker, "thread", None)
         if bot_thread is not None and not bot_thread.is_alive():
             self.main_window.is_running = False
+        elif bot_thread is not None and bot_thread.is_alive():
+            # The previous thread is still alive, but if the run already
+            # reached 100% (painted >= total) it is hung in post-loop teardown
+            # (checkpoint flush / site-counter sync) and will never deliver its
+            # completion message — so ``on_bot_complete`` / ``bot_worker_finished``
+            # never fire and the Start button stays blocked. Force-clear the
+            # stale session state now (same reset the Stop button performs) so
+            # this Start click is not blocked by a completion that will never
+            # come. The stale thread is superseded below.
+            worker_painted = int(getattr(self.bot_worker, "painted_count", 0) or 0)
+            worker_total = int(getattr(self.bot_worker, "total_to_paint", 0) or 0)
+            if worker_total > 0 and worker_painted >= worker_total:
+                self.log_message(
+                    "Previous run reached 100% but its worker thread is still "
+                    "alive (hung in post-loop teardown); force-clearing stale "
+                    "run state to start a new run."
+                )
+                self._reset_after_stop_or_finish()
 
         if getattr(self, "_save_timer", None) is not None:
             self.main_window.root.after_cancel(self._save_timer)
@@ -883,6 +901,37 @@ class ControlTab:
             and getattr(dm, "pixel_size", None) is not None
         )
 
+    def _reset_after_stop_or_finish(self) -> None:
+        """Unified UI reset after Stop or paint-loop completion/finish.
+
+        Runs on the Tkinter main thread. Resets EVERY piece of session state
+        so the Start / Resume / Dry Run / Reset Progress buttons, the
+        progress bar, the UI poll timer and the running flag are restored
+        identically whether the run ended via the Stop button, a normal
+        completion (100% / pixel limit), a mouse/ESC cancel, or the worker's
+        guaranteed ``finally`` reset. Keeping this in one place prevents the
+        Stop path and the completion handlers from drifting apart — a state
+        that Stop resets but a finish handler forgot would leave the UI stuck
+        (e.g. Start disabled, progress bar frozen at 100%).
+        """
+        self._pending_start_after_analysis = False
+        self._pending_dry_run_after_analysis = False
+        self.main_window.is_running = False
+        if self.stop_btn is not None:
+            self.stop_btn.configure(state="disabled")
+        if self.start_btn is not None:
+            self.start_btn.configure(state="normal")
+        if self.resume_btn is not None:
+            self.resume_btn.configure(state="normal")
+        if self.reset_progress_btn is not None:
+            self.reset_progress_btn.configure(state="normal")
+        if self.dry_run_btn is not None:
+            self.dry_run_btn.configure(state="normal")
+        self.refresh_session_status()
+        self._update_start_button_state()
+        self._reset_progress_bar()
+        self._stop_ui_poll()
+
     def _stop_bot(self) -> None:
         """Immediately halt reanalysis and/or active painting (Emergency Stop).
 
@@ -923,21 +972,9 @@ class ControlTab:
 
         # Reset the UI immediately on the main thread. A worker thread stuck in
         # a blocking call cannot be interrupted, so we must not wait for it to
-        # finish before unblocking the controls and the progress bar.
-        self.main_window.is_running = False
-        if self.start_btn is not None:
-            self.start_btn.configure(state="normal")
-        if self.resume_btn is not None:
-            self.resume_btn.configure(state="normal")
-        if self.reset_progress_btn is not None:
-            self.reset_progress_btn.configure(state="normal")
-        if self.dry_run_btn is not None:
-            self.dry_run_btn.configure(state="normal")
-        self.refresh_session_status()
-        self._update_start_button_state()
-        # Reset the progress bar so it does not stay frozen at its last value.
-        if getattr(self, "progress_var", None) is not None:
-            self.progress_var.set(0.0)
+        # finish before unblocking the controls and the progress bar. The
+        # unified reset restores every button / flag / timer / progress state.
+        self._reset_after_stop_or_finish()
 
         # Status is already "Stopped" (set above). Log the reason for the stop;
         # the worker's completion/finished handlers may refine the status to a
@@ -1282,17 +1319,7 @@ class ControlTab:
         cancelled_by_mouse: bool = False,
     ) -> None:
         """Handle bot completion and restore Start / Resume / Dry Run / Stop states."""
-        self._pending_start_after_analysis = False
-        self._pending_dry_run_after_analysis = False
-        self.main_window.is_running = False
-        if self.stop_btn is not None:
-            self.stop_btn.configure(state="disabled")
-        self.start_btn.configure(state="normal")
-        if self.dry_run_btn is not None:
-            self.dry_run_btn.configure(state="normal")
-        self.refresh_session_status()
-        self._reset_progress_bar()
-        self._stop_ui_poll()
+        self._reset_after_stop_or_finish()
 
         if stopped_by_user:
             self.status_label.configure(text=f"Stopped by user ({total_painted} pixels)")
@@ -1323,17 +1350,7 @@ class ControlTab:
 
     def on_bot_error(self, error_message: str) -> None:
         """Handle bot error and restore Start / Resume / Dry Run / Stop states."""
-        self._pending_start_after_analysis = False
-        self._pending_dry_run_after_analysis = False
-        self.main_window.is_running = False
-        if self.stop_btn is not None:
-            self.stop_btn.configure(state="disabled")
-        self.start_btn.configure(state="normal")
-        if self.dry_run_btn is not None:
-            self.dry_run_btn.configure(state="normal")
-        self.refresh_session_status()
-        self._reset_progress_bar()
-        self._stop_ui_poll()
+        self._reset_after_stop_or_finish()
         self.status_label.configure(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
 
@@ -1357,20 +1374,7 @@ class ControlTab:
             active_gen = getattr(self.bot_worker, "_generation", None)
             if active_gen is not None and active_gen != generation:
                 return
-        self._pending_start_after_analysis = False
-        self._pending_dry_run_after_analysis = False
-        self.main_window.is_running = False
-        if self.stop_btn is not None:
-            self.stop_btn.configure(state="disabled")
-        if self.start_btn is not None:
-            self.start_btn.configure(state="normal")
-        if self.resume_btn is not None:
-            self.resume_btn.configure(state="normal")
-        if self.dry_run_btn is not None:
-            self.dry_run_btn.configure(state="normal")
-        self.refresh_session_status()
-        self._reset_progress_bar()
-        self._stop_ui_poll()
+        self._reset_after_stop_or_finish()
 
         # Safety net for the status: if the run was stopped via _stop_bot and
         # its bot_complete was dropped as stale (superseded generation), the
@@ -1387,9 +1391,16 @@ class ControlTab:
                 # status is still the active "Painting..." state, set a clear
                 # completion status: "Stopped" for mouse/ESC cancel, otherwise
                 # "Completed". A more specific status from on_bot_complete is
-                # preserved (it no longer reads as a running state).
+                # preserved (it no longer reads as a running state). Match both
+                # the "Painting (mode)..." launch format and the UI-poll
+                # format "Painting <color>... Session progress: N / M pixels
+                # (P%)" — the latter does not contain "Painting (" and was
+                # previously missed, leaving the status stuck on the last
+                # progress line after a hung completion.
                 elif current_text and (
-                    "Painting (" in current_text or "Dry-Run: moving" in current_text
+                    "Painting (" in current_text
+                    or "Session progress:" in current_text
+                    or "Dry-Run: moving" in current_text
                 ):
                     final_status = (
                         "Stopped"

@@ -992,3 +992,233 @@ def test_analyze_regions_resets_button_when_worker_hangs(
     assert tab.analyze_btn.state == "normal"
     assert tab.analyze_btn.text == "Analyze Canvas & Palette"
     assert "Analysis failed" in tab.analysis_status.text
+
+
+# ---------------------------------------------------------------------------
+# Fix (v1.0.32): worker reaches ``finally`` despite hung post-loop teardown,
+# unified stop/finish UI reset, hung-at-100% thread does not block Start
+# ---------------------------------------------------------------------------
+
+
+class _RecordingButton:
+    """Fake CTk button that records ``configure(state=...)`` transitions."""
+
+    def __init__(self, state: str = "disabled") -> None:
+        self.state = state
+        self.calls: list[str] = []
+
+    def configure(self, **kw: Any) -> None:
+        if "state" in kw:
+            self.state = kw["state"]
+            self.calls.append(kw["state"])
+
+
+def _install_recording_buttons(tab: Any) -> dict[str, _RecordingButton]:
+    buttons = {
+        name: _RecordingButton()
+        for name in (
+            "start_btn",
+            "dry_run_btn",
+            "stop_btn",
+            "resume_btn",
+            "reset_progress_btn",
+        )
+    }
+    for name, btn in buttons.items():
+        setattr(tab, name, btn)
+    return buttons
+
+
+def test_bot_worker_reaches_finally_despite_hung_checkpoint_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hung post-loop checkpoint flush (fsync) must not keep the worker
+    thread alive past its completion message.
+
+    Regression (v1.0.32): after the last pixel the UI stayed on
+    "261 / 261 pixels (100%)" forever because the worker hung in the
+    unbounded best-effort ``_flush_checkpoint`` after enqueueing
+    ``bot_complete``: it never reached ``finally``, ``is_running`` stayed
+    True, ``bot_worker_finished`` was never enqueued, and Start stayed
+    disabled until a manual Stop.
+    """
+    import core.bot_worker as bot_worker_mod
+
+    worker = _make_worker()
+    worker.is_running = True
+    worker._generation = 1
+
+    # The post-completion checkpoint flush hangs (e.g. AV-scanned fsync).
+    monkeypatch.setattr(worker, "_flush_checkpoint", lambda _s: time.sleep(5.0))
+    monkeypatch.setattr(worker, "_sync_site_counter", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_apply_paint_mode_to_backend", lambda: None)
+    # Shorten the best-effort bound so the test stays fast.
+    monkeypatch.setattr(bot_worker_mod, "POST_LOOP_BEST_EFFORT_TIMEOUT_S", 0.2)
+
+    entry = _make_entry(3)
+    plan = types.SimpleNamespace(
+        pixel_limit=3,
+        total_planned_pixels=3,
+        color_entries=(entry,),
+        skipped_unbought_colors=(),
+        click_delay_ms=0,
+    )
+    monkeypatch.setattr(bot_worker_mod, "build_paint_plan", lambda **kw: plan)
+    # Bypass per-pixel painting; the run "paints" all 3 pixels instantly.
+    monkeypatch.setattr(worker, "_paint_planned_entry", lambda *a, **kw: 3)
+
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+    started = time.monotonic()
+    worker._bot_worker(
+        q,
+        {
+            "enabled_colors": [],
+            "pixel_limit": 3,
+            "tolerance": 0,
+            "delay": 0,
+            "dry_run": False,
+            "paint_mode": "Balanced",
+        },
+        generation=1,
+    )
+    elapsed = time.monotonic() - started
+
+    # The hung flush was abandoned at the timeout bound instead of blocking
+    # the worker thread for the full 5 s sleep.
+    assert elapsed < 3.0, f"worker blocked past the flush timeout: {elapsed:.1f}s"
+    # The guaranteed reset ran: flags cleared, stop_event cleared.
+    assert worker.is_running is False
+    assert worker.stopped_by_user is False
+    assert worker.mouse_moved is False
+    assert worker._stop_event.is_set() is False
+
+    msgs = _drain(q)
+    types_seen = [m.get("type") for m in msgs]
+    # Completion was delivered first, then the finally safety net.
+    assert "bot_complete" in types_seen
+    assert "bot_worker_finished" in types_seen
+    assert types_seen.index("bot_complete") < types_seen.index("bot_worker_finished")
+    complete = next(m for m in msgs if m.get("type") == "bot_complete")
+    assert complete["total_painted"] == 3
+
+
+def test_on_bot_complete_restores_all_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``on_bot_complete`` must restore every control via the unified reset."""
+    tab = _make_control_tab(monkeypatch)
+    buttons = _install_recording_buttons(tab)
+    tab.log_message = lambda _m: None
+    progress_values: list[float] = []
+    tab.progress_var = types.SimpleNamespace(set=progress_values.append)
+    tab.main_window.is_running = True
+    tab._pending_start_after_analysis = True
+    tab._pending_dry_run_after_analysis = True
+    tab._ui_poll_id = 7
+
+    tab.on_bot_complete(261, limit_reached=False)
+
+    assert tab.main_window.is_running is False
+    assert tab._pending_start_after_analysis is False
+    assert tab._pending_dry_run_after_analysis is False
+    assert buttons["start_btn"].state == "normal"
+    assert buttons["dry_run_btn"].state == "normal"
+    assert buttons["stop_btn"].state == "disabled"
+    # Progress bar reset to zero and the UI poll timer stopped.
+    assert progress_values and progress_values[-1] == 0.0
+    assert tab.progress_bar.stopped is True
+    assert tab._ui_poll_id is None
+    assert tab.status_label.text == "Painting complete! (261 pixels)"
+
+
+def test_on_bot_error_restores_all_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``on_bot_error`` must restore every control via the unified reset."""
+    tab = _make_control_tab(monkeypatch)
+    buttons = _install_recording_buttons(tab)
+    tab.log_message = lambda _m: None
+    tab.main_window.is_running = True
+    tab._ui_poll_id = 3
+
+    tab.on_bot_error("boom")
+
+    assert tab.main_window.is_running is False
+    assert buttons["start_btn"].state == "normal"
+    assert buttons["dry_run_btn"].state == "normal"
+    assert buttons["stop_btn"].state == "disabled"
+    assert tab._ui_poll_id is None
+    assert tab.status_label.text == "Error: boom"
+
+
+def test_on_bot_worker_finished_resets_poll_format_progress_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stuck UI-poll status "Painting <color>... Session progress: ..."
+    (which does not contain "Painting (") must be reset to "Completed" by
+    the worker-finished safety net (v1.0.32)."""
+    tab = _make_control_tab(monkeypatch)
+    buttons = _install_recording_buttons(tab)
+    tab.log_message = lambda _m: None
+    tab.status_label.configure(
+        text="Painting Dark Gray... Session progress: 261 / 261 pixels (100%)"
+    )
+    tab.main_window.is_running = True
+
+    tab.on_bot_worker_finished(generation=0)
+
+    assert tab.status_label.text == "Completed"
+    assert tab.main_window.is_running is False
+    assert buttons["start_btn"].state == "normal"
+    assert buttons["stop_btn"].state == "disabled"
+
+
+def test_launch_run_force_clears_state_when_thread_hung_at_100pct(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A previous thread still alive at 100% (hung in post-loop teardown)
+    must not block a new Start: ``_launch_run`` force-clears the stale
+    session state before launching the new run (v1.0.32)."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=True)
+    buttons = _install_recording_buttons(tab)
+    tab.main_window.is_running = True
+    tab.bot_worker.painted_count = 261
+    tab.bot_worker.total_to_paint = 261
+
+    class _HungThread:
+        def is_alive(self) -> bool:
+            return True
+
+    tab.bot_worker.thread = _HungThread()
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    assert tab._launch_calls["executed"] == ["start"]
+    logged = tab._launch_calls["logged"]
+    assert any("force-clearing stale" in msg for msg in logged)
+    # The unified reset re-enabled Start on the (real) buttons.
+    assert "normal" in buttons["start_btn"].calls
+
+
+def test_launch_run_does_not_force_clear_live_thread_below_100pct(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live thread still below 100% is a normal in-progress run: no
+    force-clear log (it is superseded by the regular launch path)."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=True)
+    _install_recording_buttons(tab)
+    tab.main_window.is_running = True
+    tab.bot_worker.painted_count = 40
+    tab.bot_worker.total_to_paint = 261
+
+    class _LiveThread:
+        def is_alive(self) -> bool:
+            return True
+
+    tab.bot_worker.thread = _LiveThread()
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    assert tab._launch_calls["executed"] == ["start"]
+    logged = tab._launch_calls["logged"]
+    assert not any("force-clearing stale" in msg for msg in logged)
