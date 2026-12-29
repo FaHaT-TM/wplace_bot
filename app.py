@@ -648,7 +648,11 @@ class PlaceBotGUI:
         if generation is not None and generation != self.bot_worker._generation:
             return  # stale reset from a superseded bot run
         if self.control_tab:
-            self.control_tab.on_bot_worker_finished(generation)
+            self.control_tab.on_bot_worker_finished(
+                generation,
+                cancelled_by_mouse=bool(message.get("cancelled_by_mouse", False)),
+                stopped_by_user=bool(message.get("stopped_by_user", False)),
+            )
 
     def _handle_dry_run_complete(self, message: dict[str, Any]) -> None:
         """Handle Dry-Run completion message on the Tkinter main thread."""

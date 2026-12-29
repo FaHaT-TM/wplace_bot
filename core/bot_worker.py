@@ -1093,19 +1093,32 @@ class BotWorker:
                 if total_pixels_painted > 0:
                     self._flush_checkpoint("error")
         finally:
-            # Guaranteed cleanup: cancel the watchdog and, if this generation
-            # is still the active one, enqueue a UI reset so the Start button
-            # and progress bar are restored even if the worker was killed by a
-            # BaseException / hang. The actual button re-enabling happens on the
-            # Tkinter main thread via the queue handlers.
+            # Guaranteed cleanup: cancel the watchdog and reset ALL run flags
+            # so a finished run (limit reached, all pixels done, or cancelled
+            # by mouse / ESC) never keeps the UI blocked. Clearing stop_event
+            # here means a subsequent Start starts from a clean slate instead
+            # of inheriting a stale cancel. Capture the completion outcome
+            # BEFORE clearing so the safety-net message can carry it.
             self._cancel_watchdog()
+            cancelled = self.mouse_moved
+            stopped = self.stopped_by_user
+            self.is_running = False
+            self.stopped_by_user = False
+            self.mouse_moved = False
+            self._stop_event.clear()
+            # If this generation is still the active one, enqueue a UI reset
+            # so the Start / Resume / Dry Run buttons and progress bar are
+            # restored even if the worker was killed by a BaseException /
+            # hang. The actual button re-enabling happens on the Tkinter main
+            # thread via the queue handlers.
             if self._generation == generation:
-                self.is_running = False
                 message_queue.put(
                     {
                         "type": "bot_worker_finished",
                         "generation": generation,
                         "total_painted": total_pixels_painted,
+                        "cancelled_by_mouse": cancelled,
+                        "stopped_by_user": stopped,
                     }
                 )
 
