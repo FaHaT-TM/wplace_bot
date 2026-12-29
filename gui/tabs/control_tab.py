@@ -829,6 +829,14 @@ class ControlTab:
             if stop_event is not None:
                 stop_event.clear()
 
+        # If the previous painting thread already finished (not alive) but the
+        # is_running flag was not reset (e.g. its completion message was lost),
+        # clear it here so a stale flag can never block this new start. A live
+        # thread is left alone — it is superseded below instead.
+        bot_thread = getattr(self.bot_worker, "thread", None)
+        if bot_thread is not None and not bot_thread.is_alive():
+            self.main_window.is_running = False
+
         if getattr(self, "_save_timer", None) is not None:
             self.main_window.root.after_cancel(self._save_timer)
             self._save_timer = None
@@ -1329,7 +1337,12 @@ class ControlTab:
         self.status_label.configure(text=f"Error: {error_message}")
         self.log_message(f"Bot error: {error_message}")
 
-    def on_bot_worker_finished(self, generation: int | None) -> None:
+    def on_bot_worker_finished(
+        self,
+        generation: int | None,
+        cancelled_by_mouse: bool = False,
+        stopped_by_user: bool = False,
+    ) -> None:
         """Safety-net reset fired by the worker's ``finally`` block.
 
         The worker enqueues this after every run (normal, error, or crash) so
@@ -1367,11 +1380,25 @@ class ControlTab:
         # completion status set by on_bot_complete/on_bot_error is preserved).
         if self.status_label is not None:
             try:
-                current_text = self.status_label.cget("text")
-                if current_text and "Stopping" in str(current_text):
+                current_text = str(self.status_label.cget("text"))
+                if current_text and "Stopping" in current_text:
                     self.status_label.configure(text="Stopped")
+                # If the run finished but on_bot_complete was lost and the
+                # status is still the active "Painting..." state, set a clear
+                # completion status: "Stopped" for mouse/ESC cancel, otherwise
+                # "Completed". A more specific status from on_bot_complete is
+                # preserved (it no longer reads as a running state).
+                elif current_text and (
+                    "Painting (" in current_text or "Dry-Run: moving" in current_text
+                ):
+                    final_status = (
+                        "Stopped"
+                        if (cancelled_by_mouse or stopped_by_user)
+                        else "Completed"
+                    )
+                    self.status_label.configure(text=final_status)
             except Exception:
-                logger.debug("Failed to reset stuck 'Stopping...' status", exc_info=True)
+                logger.debug("Failed to reset stuck status", exc_info=True)
 
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""

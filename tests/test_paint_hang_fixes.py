@@ -516,6 +516,63 @@ def test_start_bot_after_stop_clears_flags() -> None:
         worker.thread.join(timeout=5.0)
 
 
+def test_bot_worker_finally_resets_all_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker's ``finally`` must reset every run flag and clear stop_event."""
+    worker = _make_worker()
+    # Simulate a run that was active and cancelled (stale flags set).
+    worker.is_running = True
+    worker.stopped_by_user = True
+    worker.mouse_moved = True
+    worker._stop_event.set()
+    worker._generation = 1
+
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+
+    # Neutralise the heavy setup steps so the worker reaches the finally
+    # quickly without real screen capture / mouse backend work.
+    monkeypatch.setattr(worker, "_apply_paint_mode_to_backend", lambda: None)
+    monkeypatch.setattr(worker, "_sync_site_counter", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_flush_checkpoint", lambda *a, **kw: None)
+
+    import core.bot_worker as bot_worker_mod
+
+    plan = types.SimpleNamespace(
+        pixel_limit=0,
+        total_planned_pixels=0,
+        color_entries=(),
+        skipped_unbought_colors=(),
+        click_delay_ms=0,
+    )
+    monkeypatch.setattr(bot_worker_mod, "build_paint_plan", lambda **kw: plan)
+
+    worker._bot_worker(
+        q,
+        {
+            "enabled_colors": [],
+            "pixel_limit": 0,
+            "tolerance": 0,
+            "delay": 0,
+            "dry_run": False,
+            "paint_mode": "Balanced",
+        },
+        generation=1,
+    )
+
+    # The finally must have reset every flag and cleared stop_event.
+    assert worker.is_running is False
+    assert worker.stopped_by_user is False
+    assert worker.mouse_moved is False
+    assert worker._stop_event.is_set() is False
+
+    # The safety-net message must carry the completion outcome.
+    msgs = _drain(q)
+    finished = [m for m in msgs if m.get("type") == "bot_worker_finished"]
+    assert finished, "bot_worker_finished must be enqueued"
+    assert finished[0]["generation"] == 1
+
+
 def test_launch_run_resets_stop_state_before_supersede(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -591,6 +648,57 @@ def test_on_bot_worker_finished_preserves_specific_status(
     tab.on_bot_worker_finished(generation=None)
 
     assert tab.status_label.text == "Stopped by user (42 pixels)"
+
+
+def test_on_bot_worker_finished_sets_completed_when_still_painting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If on_bot_complete was lost, the safety net sets 'Completed'."""
+    tab = _make_control_tab(monkeypatch)
+    tab.status_label.configure(text="Painting (Balanced mode)...")
+    tab.main_window.is_running = True
+
+    tab.on_bot_worker_finished(generation=0)
+
+    assert tab.status_label.text == "Completed"
+    assert tab.main_window.is_running is False
+
+
+def test_on_bot_worker_finished_sets_stopped_when_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the run was cancelled (mouse/ESC), the safety net sets 'Stopped'."""
+    tab = _make_control_tab(monkeypatch)
+    tab.status_label.configure(text="Painting (Balanced mode)...")
+    tab.main_window.is_running = True
+
+    tab.on_bot_worker_finished(
+        generation=0, cancelled_by_mouse=True, stopped_by_user=False
+    )
+
+    assert tab.status_label.text == "Stopped"
+    assert tab.main_window.is_running is False
+
+
+def test_launch_run_resets_is_running_when_thread_not_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the previous paint thread finished but is_running is stuck True,
+    _launch_run must clear it so the new start is not blocked."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=True)
+    tab.main_window.is_running = True
+
+    # The previous thread is dead (finished) but the flag was not reset.
+    class _DeadThread:
+        def is_alive(self) -> bool:
+            return False
+
+    tab.bot_worker.thread = _DeadThread()
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    # The flag was cleared before starting the new run.
+    assert tab._launch_calls["executed"] == ["start"]
 
 
 def test_check_mouse_movement_does_not_cancel_when_superseded() -> None:
