@@ -55,6 +55,15 @@ PER_PIXEL_LOG_INTERVAL: int = 50
 # position() baseline). A hung ctypes/pyautogui call must be abandoned so the
 # worker can report the exact failing line instead of stalling forever.
 MOUSE_CALL_TIMEOUT_SECONDS: float = 15.0
+# Hard timeout for the best-effort post-loop work (checkpoint flush / fsync,
+# site-counter capture + OCR). These run AFTER the completion message is
+# enqueued and the stall watchdog is cancelled, so an unbounded hang here
+# (AV-scanned fsync, slow/synced volume, stalled capture) would keep the
+# worker thread alive forever: it would never reach the ``finally`` block,
+# ``is_running`` would stay True, and the UI would never receive the
+# guaranteed reset. Bounding them lets the worker always reach ``finally``
+# promptly.
+POST_LOOP_BEST_EFFORT_TIMEOUT_S: float = 10.0
 
 
 def _call_with_timeout(func: Callable[[], Any], timeout: float = MOUSE_CALL_TIMEOUT_SECONDS) -> Any:
@@ -1038,14 +1047,40 @@ class BotWorker:
             # completed and delivered bot_complete.
             self._cancel_watchdog()
             # Best-effort checkpoint flush AFTER completion is delivered.
+            # Bounded by a hard timeout: the watchdog is already cancelled, so
+            # an unbounded fsync (AV scan, slow/synced volume) would keep the
+            # worker thread alive forever and it would never reach the
+            # ``finally`` block / enqueue the guaranteed UI reset.
             if total_pixels_painted > 0:
-                self._flush_checkpoint(checkpoint_status)
-            self._sync_site_counter(
-                end_phase,
-                message_queue,
-                auto_sync_enabled=auto_sync_enabled,
-                generation=generation,
-            )
+                try:
+                    _call_with_timeout(
+                        lambda: self._flush_checkpoint(checkpoint_status),
+                        timeout=POST_LOOP_BEST_EFFORT_TIMEOUT_S,
+                    )
+                except TimeoutError as exc:
+                    self.logger.warning(
+                        "Checkpoint flush after painting timed out "
+                        f"({exc}); continuing to site-counter sync."
+                    )
+            # Best-effort site-counter sync, also bounded so a stalled
+            # capture/OCR cannot keep the worker thread alive past the
+            # completion message.
+            try:
+                _call_with_timeout(
+                    lambda: self._sync_site_counter(
+                        end_phase,
+                        message_queue,
+                        auto_sync_enabled=auto_sync_enabled,
+                        generation=generation,
+                    ),
+                    timeout=POST_LOOP_BEST_EFFORT_TIMEOUT_S,
+                )
+            except TimeoutError as exc:
+                self.logger.warning(
+                    "Site-counter sync after painting timed out "
+                    f"({exc}); the run is already complete."
+                )
+            _forced_log(module_logger, "[DEBUG] Loop finished")
 
         except BaseException as exc:  # noqa: BLE001 - catch everything incl. SystemExit
             # Catch BaseException so even non-Exception crashes (e.g. a Tcl
@@ -1075,13 +1110,31 @@ class BotWorker:
                     }
                 )
                 if total_pixels_painted > 0:
-                    self._flush_checkpoint("canceled_by_mouse")
-                self._sync_site_counter(
-                    "stopped",
-                    message_queue,
-                    auto_sync_enabled=auto_sync_enabled,
-                    generation=generation,
-                )
+                    try:
+                        _call_with_timeout(
+                            lambda: self._flush_checkpoint("canceled_by_mouse"),
+                            timeout=POST_LOOP_BEST_EFFORT_TIMEOUT_S,
+                        )
+                    except TimeoutError as timeout_exc:
+                        self.logger.warning(
+                            "Checkpoint flush after fail-safe timed out "
+                            f"({timeout_exc}); the run is already complete."
+                        )
+                try:
+                    _call_with_timeout(
+                        lambda: self._sync_site_counter(
+                            "stopped",
+                            message_queue,
+                            auto_sync_enabled=auto_sync_enabled,
+                            generation=generation,
+                        ),
+                        timeout=POST_LOOP_BEST_EFFORT_TIMEOUT_S,
+                    )
+                except TimeoutError as timeout_exc:
+                    self.logger.warning(
+                        "Site-counter sync after fail-safe timed out "
+                        f"({timeout_exc}); the run is already complete."
+                    )
             else:
                 message_queue.put(
                     {
@@ -1091,8 +1144,18 @@ class BotWorker:
                     }
                 )
                 if total_pixels_painted > 0:
-                    self._flush_checkpoint("error")
+                    try:
+                        _call_with_timeout(
+                            lambda: self._flush_checkpoint("error"),
+                            timeout=POST_LOOP_BEST_EFFORT_TIMEOUT_S,
+                        )
+                    except TimeoutError as timeout_exc:
+                        self.logger.warning(
+                            "Checkpoint flush after error timed out "
+                            f"({timeout_exc}); the run already reported its error."
+                        )
         finally:
+            _forced_log(module_logger, "[DEBUG] Entering finally")
             # Guaranteed cleanup: cancel the watchdog and reset ALL run flags
             # so a finished run (limit reached, all pixels done, or cancelled
             # by mouse / ESC) never keeps the UI blocked. Clearing stop_event
