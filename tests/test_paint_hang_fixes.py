@@ -1356,3 +1356,176 @@ def test_bot_worker_markers_reach_gui_logger(
 
     assert "[DEBUG] Loop finished" in infos
     assert "[DEBUG] Entering finally" in infos
+
+
+# ---------------------------------------------------------------------------
+# Fix (v1.0.34): visible disabled Start button, poll stall watchdog,
+# heartbeat + timeout-bounded mouse primitives inside the paint loop
+# ---------------------------------------------------------------------------
+
+
+def test_start_button_disabled_visual_style(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disabled Start renders muted grey; enabled restores PRIMARY style."""
+    from gui.theme import PRIMARY_BUTTON_STYLE
+
+    tab = _make_control_tab(monkeypatch)
+
+    class _KwButton:
+        def __init__(self) -> None:
+            self.kwargs_list: list[dict[str, Any]] = []
+
+        def configure(self, **kw: Any) -> None:
+            self.kwargs_list.append(kw)
+
+    btn = _KwButton()
+    tab.start_btn = btn
+
+    tab._set_start_button_enabled(False)
+    disabled_kw = btn.kwargs_list[-1]
+    assert disabled_kw["state"] == "disabled"
+    assert disabled_kw["fg_color"] == "#2B323B"
+    assert disabled_kw["text_color"] == "#6E7681"
+
+    tab._set_start_button_enabled(True)
+    enabled_kw = btn.kwargs_list[-1]
+    assert enabled_kw["state"] == "normal"
+    assert enabled_kw["fg_color"] == PRIMARY_BUTTON_STYLE["fg_color"]
+    assert enabled_kw["text_color"] == PRIMARY_BUTTON_STYLE["text_color"]
+
+    # None guard: no button -> no crash.
+    tab.start_btn = None
+    tab._set_start_button_enabled(False)
+    tab._set_start_button_enabled(True)
+
+
+def test_poll_stall_watchdog_unlocks_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Painted stuck at 102/161 with a stale heartbeat: poll must log the
+    stall (with last_step), supersede+stop the worker, and unlock controls
+    — no manual Stop needed (v1.0.34)."""
+    tab = _make_control_tab(monkeypatch)
+    buttons = _install_recording_buttons(tab)
+    logged: list[str] = []
+    tab.log_message = logged.append
+    tab.main_window.is_running = True
+
+    calls: list[str] = []
+    orig_supersede = tab.bot_worker.supersede
+
+    def _supersede() -> None:
+        calls.append("supersede")
+        orig_supersede()
+
+    tab.bot_worker.supersede = _supersede  # type: ignore[method-assign]
+    tab.bot_worker.stop_bot = lambda: calls.append("stop")  # type: ignore[attr-defined]
+    tab.bot_worker.painted_count = 102
+    tab.bot_worker.total_to_paint = 161
+    tab.bot_worker.last_step = "mouse.click"  # type: ignore[attr-defined]
+    tab.bot_worker.last_heartbeat = 0.0  # type: ignore[attr-defined]
+
+    tab._poll_ui_state()  # stamps the painted-stable clock
+    tab._poll_painted_stable_since = time.monotonic() - 6.0
+    tab._ui_poll_id = 9
+    tab._poll_ui_state()  # -> stall watchdog fires
+
+    assert any(
+        "[WARN] Painting stalled / finished without response" in m for m in logged
+    )
+    assert any("last_step=mouse.click" in m for m in logged)
+    assert "supersede" in calls
+    assert "stop" in calls
+    assert tab.main_window.is_running is False
+    assert buttons["start_btn"].state == "normal"
+    assert buttons["stop_btn"].state == "disabled"
+    assert tab._ui_poll_id is None
+
+
+def test_poll_stall_watchdog_exempts_site_sync_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the worker's active step is the internally deadline-bounded
+    site-counter sync, the stall watchdog must not fire."""
+    tab = _make_control_tab(monkeypatch)
+    logged: list[str] = []
+    tab.log_message = logged.append
+    tab.main_window.is_running = True
+    tab.bot_worker.painted_count = 0
+    tab.bot_worker.total_to_paint = 161
+    tab.bot_worker.last_step = "site counter sync (before_paint)"  # type: ignore[attr-defined]
+    tab.bot_worker.last_heartbeat = 0.0  # type: ignore[attr-defined]
+
+    tab._poll_ui_state()
+    tab._poll_painted_stable_since = time.monotonic() - 6.0
+    tab._poll_ui_state()
+
+    assert not any("Painting stalled" in m for m in logged)
+    assert tab.main_window.is_running is True
+
+
+def test_bot_click_move_timeout_abandons_hung_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A moveTo that hangs (frozen OS/backend call mid-paint) must be
+    abandoned at the timeout instead of freezing the paint loop (v1.0.34)."""
+    import core.bot_worker as bot_worker_mod
+
+    class _SlowMoveMouse(_FakeMouse):
+        def moveTo(self, x: int, y: int, **_kw: Any) -> None:
+            time.sleep(3.0)
+
+    mouse = _SlowMoveMouse()
+    worker = _make_worker(mouse)
+    monkeypatch.setattr(bot_worker_mod, "MOUSE_CALL_TIMEOUT_SECONDS", 0.2)
+
+    started = time.monotonic()
+    worker._bot_click(10, 10)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2.0, f"hung moveTo blocked the loop for {elapsed:.1f}s"
+    assert mouse.clicks == [], "must not click blindly after a timed-out move"
+    assert worker.last_step == "mouse.moveTo"
+    assert worker.last_heartbeat > 0
+
+
+def test_check_mouse_movement_position_timeout_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hanging position() in the per-pixel movement check is bounded and
+    treated as 'no movement' instead of freezing the loop (v1.0.34)."""
+    import core.bot_worker as bot_worker_mod
+
+    class _SlowPositionMouse(_FakeMouse):
+        def position(self) -> types.SimpleNamespace:
+            time.sleep(3.0)
+            return self._pos
+
+    mouse = _SlowPositionMouse()
+    worker = _make_worker(mouse)
+    worker.last_bot_mouse_pos = types.SimpleNamespace(x=100, y=100)
+    monkeypatch.setattr(bot_worker_mod, "MOUSE_CALL_TIMEOUT_SECONDS", 0.2)
+
+    started = time.monotonic()
+    moved = worker._check_mouse_movement()
+    elapsed = time.monotonic() - started
+
+    assert moved is False
+    assert elapsed < 2.0
+    assert worker.last_step == "mouse.position (movement check)"
+
+
+def test_heartbeat_published_by_click_and_progress() -> None:
+    """Successful primitives still publish heartbeat + final step."""
+    mouse = _FakeMouse()
+    worker = _make_worker(mouse)
+
+    worker._bot_click(10, 10)
+
+    assert mouse.clicks == [(10, 10)]
+    assert worker.last_heartbeat > 0
+    assert worker.last_step == "mouse.click"
+
+    worker.last_heartbeat = 0.0
+    worker._note_progress()
+    assert worker.last_heartbeat > 0
+    assert worker.last_step == "painted pixel"

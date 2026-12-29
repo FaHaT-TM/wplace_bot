@@ -178,6 +178,13 @@ class BotWorker:
         self._generation: int = 0
         self._started_monotonic: float = 0.0
         self._last_progress_monotonic: float = 0.0
+        # Heartbeat for the GUI poll stall watchdog (v1.0.34): updated before
+        # every potentially blocking external call in the paint loop, together
+        # with the name of the step about to run (last_step). If the worker
+        # thread freezes inside a call, the GUI poll sees a stale heartbeat
+        # and reports last_step as the exact step that hung.
+        self.last_heartbeat: float = 0.0
+        self.last_step: str = ""
         self._watchdog: threading.Timer | None = None
         self._tls = threading.local()
         self._paint_mode: PaintingMode = resolve_painting_mode(
@@ -222,6 +229,10 @@ class BotWorker:
                     return None
                 self._last_sync_monotonic = now_mono
 
+            # Heartbeat before the (internally deadline-bounded) capture/OCR
+            # read: the GUI poll watchdog exempts this step while it is the
+            # active one, and names it if a single capture call ever hangs.
+            self._heartbeat(f"site counter sync ({phase})")
             if self._counter_provider is not None:
                 module_logger.debug("Site counter sync (%s): using provider.", phase)
                 reading = self._counter_provider(phase)
@@ -379,6 +390,7 @@ class BotWorker:
         # inherits a stale cancel from the previous emergency stop.
         self.reset_stop_state()
         self.is_running = True
+        self._heartbeat("run starting")
         self._last_progress_monotonic = time.monotonic()
         # The mouse-movement-cancel baseline is captured in the worker thread
         # (see _bot_worker), NOT here: self._get_mouse().position() is a
@@ -484,9 +496,21 @@ class BotWorker:
             return True
         return not self.is_running or self._stop_event.is_set()
 
+    def _heartbeat(self, step: str) -> None:
+        """Publish liveness + the step about to run (GUI stall watchdog).
+
+        Called immediately BEFORE every potentially blocking external call
+        (mouse move/click/position, checkpoint flush, site-counter sync).
+        Plain attribute writes are GIL-atomic; the GUI poll thread reads
+        them without touching the worker's locks.
+        """
+        self.last_step = step
+        self.last_heartbeat = time.monotonic()
+
     def _note_progress(self) -> None:
         """Record that the bot made progress, resetting the stall watchdog."""
         self._last_progress_monotonic = time.monotonic()
+        self._heartbeat("painted pixel")
 
     def _sleep_interruptibly(self, duration_seconds: float) -> bool:
         """Wait up to ``duration_seconds``; return ``True`` immediately if stop was requested."""
@@ -499,7 +523,22 @@ class BotWorker:
         if self.last_bot_mouse_pos is None:
             return False
 
-        current_pos = self._get_mouse().position()
+        # position() is a blocking OS call made twice per pixel; bound it so
+        # a frozen backend/OS call abandons within the timeout instead of
+        # freezing the paint loop forever (the GUI poll watchdog reports
+        # this exact step via last_step if it ever gets that far).
+        self._heartbeat("mouse.position (movement check)")
+        try:
+            current_pos = _call_with_timeout(
+                lambda: self._get_mouse().position(),
+                timeout=MOUSE_CALL_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as timeout_exc:
+            self.logger.warning(
+                "Mouse position() timed out during movement check "
+                f"({timeout_exc}); assuming no user movement."
+            )
+            return False
         moved = (
             abs(current_pos.x - self.last_bot_mouse_pos.x) > MOUSE_CANCEL_THRESHOLD_PX
             or abs(current_pos.y - self.last_bot_mouse_pos.y)
@@ -534,7 +573,11 @@ class BotWorker:
             return
         try:
             _forced_log(module_logger, "reading mouse baseline position...")
-            pos = _call_with_timeout(self._get_mouse().position)
+            self._heartbeat("mouse.position (baseline)")
+            pos = _call_with_timeout(
+                self._get_mouse().position,
+                timeout=MOUSE_CALL_TIMEOUT_SECONDS,
+            )
             self.last_bot_mouse_pos = pos
             _forced_log(
                 module_logger,
@@ -565,10 +608,20 @@ class BotWorker:
         or a ``moveTo`` call was swallowed — triggering a false
         "User mouse movement detected - canceling bot" cancel.
         """
+        self._heartbeat("mouse.position (sync baseline)")
         try:
-            pos = mouse.position()
+            pos = _call_with_timeout(
+                lambda: mouse.position(),
+                timeout=MOUSE_CALL_TIMEOUT_SECONDS,
+            )
             self.last_bot_mouse_pos = types.SimpleNamespace(x=pos.x, y=pos.y)
             return
+        except TimeoutError as timeout_exc:
+            self.logger.warning(
+                "Mouse position() timed out while syncing baseline "
+                f"({timeout_exc}); falling back to the intended position."
+            )
+            self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
         except Exception:  # noqa: BLE001 - backend unavailable; fall back to intended
             self.last_bot_mouse_pos = types.SimpleNamespace(x=x, y=y)
 
@@ -583,10 +636,25 @@ class BotWorker:
 
         move_fn = getattr(mouse, "moveTo", None)
         if callable(move_fn):
+
+            def _move() -> None:
+                try:
+                    move_fn(x, y, duration=self._move_duration_s, _pause=False)  # type: ignore[misc]
+                except TypeError:
+                    move_fn(x, y)  # type: ignore[misc]
+
+            # moveTo is a blocking OS/pyautogui call: run it in a bounded
+            # daemon thread so a frozen call (observed mid-run at 63%) can
+            # never freeze the paint loop forever.
+            self._heartbeat("mouse.moveTo")
             try:
-                move_fn(x, y, duration=self._move_duration_s, _pause=False)
-            except TypeError:
-                move_fn(x, y)
+                _call_with_timeout(_move, timeout=MOUSE_CALL_TIMEOUT_SECONDS)
+            except TimeoutError as timeout_exc:
+                self.logger.warning(
+                    "Mouse moveTo timed out "
+                    f"({timeout_exc}); skipping click at ({x}, {y})."
+                )
+                return
             # moveTo happened: record the REAL cursor position so the bot's own
             # moveTo is never misread as a user move (coordinate-space mismatch,
             # DPI rounding, or a swallowed moveTo). See _sync_bot_mouse_pos.
@@ -597,10 +665,20 @@ class BotWorker:
 
         click_fn = getattr(mouse, "click", None)
         if callable(click_fn):
+
+            def _click() -> None:
+                try:
+                    click_fn(_pause=False)  # type: ignore[misc]
+                except TypeError:
+                    click_fn(x, y)  # type: ignore[misc]
+
+            self._heartbeat("mouse.click")
             try:
-                click_fn(_pause=False)
-            except TypeError:
-                click_fn(x, y)
+                _call_with_timeout(_click, timeout=MOUSE_CALL_TIMEOUT_SECONDS)
+            except TimeoutError as timeout_exc:
+                self.logger.warning(
+                    f"Mouse click timed out ({timeout_exc}); continuing."
+                )
 
     def _bot_move(self, x: int, y: int) -> bool:
         """Move cursor to ``(x, y)`` WITHOUT clicking; return ``True`` if cursor was moved."""
@@ -611,10 +689,21 @@ class BotWorker:
         if not callable(move_fn):
             return False
 
+        def _move() -> None:
+            try:
+                move_fn(x, y, duration=self._move_duration_s, _pause=False)  # type: ignore[misc]
+            except TypeError:
+                move_fn(x, y)  # type: ignore[misc]
+
+        # Bounded like the live-paint moveTo (see _bot_click).
+        self._heartbeat("mouse.moveTo (dry-run)")
         try:
-            move_fn(x, y, duration=self._move_duration_s, _pause=False)
-        except TypeError:
-            move_fn(x, y)
+            _call_with_timeout(_move, timeout=MOUSE_CALL_TIMEOUT_SECONDS)
+        except TimeoutError as timeout_exc:
+            self.logger.warning(
+                f"Dry-run mouse moveTo timed out ({timeout_exc}); skipping move."
+            )
+            return False
         # Record the REAL position after moving (see _sync_bot_mouse_pos).
         self._sync_bot_mouse_pos(mouse, x, y)
         return True
@@ -817,6 +906,7 @@ class BotWorker:
         auto_sync_enabled = bool(config.get("auto_sync_site_limit", False))
         self._started_monotonic = time.monotonic()
         self._tls.generation = generation
+        self._heartbeat("worker starting")
         try:
             _forced_log(
                 module_logger,
@@ -829,8 +919,12 @@ class BotWorker:
             # Bounded by a hard timeout so a hung backend init is abandoned
             # with a visible error instead of stalling the worker silently.
             _forced_log(module_logger, "initializing mouse backend...")
+            self._heartbeat("mouse backend init")
             try:
-                _call_with_timeout(self._apply_paint_mode_to_backend)
+                _call_with_timeout(
+                    self._apply_paint_mode_to_backend,
+                    timeout=MOUSE_CALL_TIMEOUT_SECONDS,
+                )
                 _forced_log(module_logger, "mouse backend ready.")
             except TimeoutError as exc:
                 self.logger.error(
@@ -1255,6 +1349,7 @@ class BotWorker:
                 break
 
             self._bot_click(click_x, click_y)
+            self._heartbeat("record painted pixel")
             if callable(record_fn):
                 record_fn(map_pos, target_bgr)
             total_pixels_painted += 1
@@ -1266,6 +1361,7 @@ class BotWorker:
             # Throttled per-pixel logging + progress message (every N pixels)
             # to avoid flooding file/console I/O and the message queue.
             if (pos_i + 1) % PER_PIXEL_LOG_INTERVAL == 0 or pos_i == target_len - 1:
+                self._heartbeat("progress log")
                 _forced_log(
                     module_logger,
                     f"painted pixel {pos_i + 1} ({total_pixels_painted}/{pixel_limit}).",
@@ -1292,6 +1388,7 @@ class BotWorker:
                 # painted_count was already updated, so the UI would sit at
                 # that percentage (possibly 100%) forever — never reaching the
                 # loop-exit path, bot_complete, or the finally reset.
+                self._heartbeat("checkpoint flush")
                 try:
                     _call_with_timeout(
                         lambda: self._flush_checkpoint("in_progress"),
