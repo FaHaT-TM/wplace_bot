@@ -53,6 +53,20 @@ DEBOUNCE_SAVE_MS: int = 500
 # 100 ms timer. This replaces the old per-pixel ``after(0)`` progress spam
 # that starved the UI main thread during long painting runs.
 UI_POLL_INTERVAL_MS: int = 100
+# GUI stall watchdog (v1.0.34): if a run is active but the painted counter
+# has not changed AND the worker heartbeat is stale for this long, the poll
+# declares the worker stalled (frozen inside a blocking call, or finished
+# without delivering bot_complete), logs the last step it froze on, and
+# force-unlocks the controls instead of waiting for a manual Stop.
+STALL_WATCHDOG_SECONDS: float = 5.0
+# Worker heartbeat steps that legitimately run longer than the stall
+# watchdog (internally deadline-bounded phases); the poll must not declare
+# a stall while one of these is the worker's active step.
+STALL_WATCHDOG_EXEMPT_STEPS: tuple[str, ...] = (
+    "site counter sync",
+    "mouse backend init",
+    "mouse.position (baseline)",
+)
 
 
 class ControlTab:
@@ -88,6 +102,8 @@ class ControlTab:
     _poll_saw_incomplete: bool = False
     _poll_full_since: float | None = None
     _painting_completed_reported: bool = False
+    _poll_last_painted: int | None = None
+    _poll_painted_stable_since: float | None = None
 
     def __init__(self, parent: Any, main_window: Any) -> None:
         """Initialize the bot control tab."""
@@ -112,6 +128,8 @@ class ControlTab:
         self._poll_saw_incomplete: bool = False
         self._poll_full_since: float | None = None
         self._painting_completed_reported: bool = False
+        self._poll_last_painted: int | None = None
+        self._poll_painted_stable_since: float | None = None
 
         self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
@@ -197,6 +215,9 @@ class ControlTab:
             **PRIMARY_BUTTON_STYLE,  # type: ignore[arg-type]
         )
         self.start_btn.pack(side="left", padx=4, pady=4)
+        # Created in the disabled state: render it muted grey, not bright
+        # PRIMARY blue (see _set_start_button_enabled).
+        self._set_start_button_enabled(False)
 
         self.resume_btn = ctk.CTkButton(
             button_frame,
@@ -945,8 +966,7 @@ class ControlTab:
         self.main_window.is_running = False
         if self.stop_btn is not None:
             self.stop_btn.configure(state="disabled")
-        if self.start_btn is not None:
-            self.start_btn.configure(state="normal")
+        self._set_start_button_enabled(True)
         if self.resume_btn is not None:
             self.resume_btn.configure(state="normal")
         if self.reset_progress_btn is not None:
@@ -967,6 +987,8 @@ class ControlTab:
         self._stop_ui_poll()
         self._poll_saw_incomplete = False
         self._poll_full_since = None
+        self._poll_last_painted = None
+        self._poll_painted_stable_since = None
 
     def _report_painting_completed(self, total_painted: int) -> None:
         """Guaranteed 100%-completion report: [INFO] Log line + Completed status.
@@ -1047,8 +1069,10 @@ class ControlTab:
         self._painting_completed_reported = False
         self._poll_saw_incomplete = False
         self._poll_full_since = None
+        self._poll_last_painted = None
+        self._poll_painted_stable_since = None
         self.main_window.is_running = True
-        self.start_btn.configure(state="disabled")
+        self._set_start_button_enabled(False)
         if self.resume_btn is not None:
             self.resume_btn.configure(state="disabled")
         if self.reset_progress_btn is not None:
@@ -1180,9 +1204,34 @@ class ControlTab:
         runs still disable the buttons via ``_prepare_bot_start`` and restore
         them via ``on_bot_complete`` / ``on_bot_error``.
         """
-        self.start_btn.configure(state="normal")
+        self._set_start_button_enabled(True)
         if self.dry_run_btn is not None:
             self.dry_run_btn.configure(state="normal")
+
+    def _set_start_button_enabled(self, enabled: bool) -> None:
+        """Set Start Painting state WITH a matching visual appearance (v1.0.34).
+
+        A disabled CTkButton keeps its bright PRIMARY fg_color, so a blocked
+        Start button looked clickable while clicks were silently swallowed —
+        exactly the confusion reported after hung runs. Disabled now renders
+        muted grey (#2B323B / #6E7681); enabled restores PRIMARY_BUTTON_STYLE
+        (fg/hover/text colors), so active vs blocked is visible at a glance.
+        """
+        if self.start_btn is None:
+            return
+        if enabled:
+            self.start_btn.configure(
+                state="normal",
+                fg_color=PRIMARY_BUTTON_STYLE.get("fg_color"),
+                hover_color=PRIMARY_BUTTON_STYLE.get("hover_color"),
+                text_color=PRIMARY_BUTTON_STYLE.get("text_color"),
+            )
+        else:
+            self.start_btn.configure(
+                state="disabled",
+                fg_color="#2B323B",
+                text_color="#6E7681",
+            )
 
     def log_message(self, message: str) -> None:
         """Append a message line to the log widget (must be called on main thread)."""
@@ -1289,6 +1338,49 @@ class ControlTab:
                     self._reset_after_stop_or_finish()
                     return
 
+            # --- Stall watchdog (v1.0.34) ---
+            # The worker froze mid-loop (observed at 63%: painted stuck, no
+            # progress events, no bot_complete, Start left disabled). If the
+            # painted counter has not changed for STALL_WATCHDOG_SECONDS AND
+            # the worker heartbeat is equally stale, supersede/stop the stuck
+            # worker and unlock the controls right here — no manual Stop
+            # needed. Steps that legitimately run long (internally
+            # deadline-bounded site-counter sync, backend init, baseline
+            # read) are exempt while they are the worker's active step.
+            now_mono = time.monotonic()
+            if getattr(self, "_poll_last_painted", None) != painted:
+                self._poll_last_painted = painted
+                self._poll_painted_stable_since = now_mono
+            stable_since = getattr(self, "_poll_painted_stable_since", None)
+            if stable_since is None:
+                self._poll_painted_stable_since = now_mono
+                stable_since = now_mono
+            heartbeat = float(getattr(worker, "last_heartbeat", 0.0) or 0.0)
+            heartbeat_stale = (
+                heartbeat <= 0.0 or (now_mono - heartbeat) >= STALL_WATCHDOG_SECONDS
+            )
+            last_step = str(getattr(worker, "last_step", "") or "")
+            exempt_step = last_step.startswith(STALL_WATCHDOG_EXEMPT_STEPS)
+            if (
+                now_mono - stable_since >= STALL_WATCHDOG_SECONDS
+                and heartbeat_stale
+                and not exempt_step
+            ):
+                self.log_message(
+                    "[WARN] Painting stalled / finished without response "
+                    "— unlocking controls. "
+                    f"(last_step={last_step or 'unknown'}, "
+                    f"painted={painted}/{total})"
+                )
+                supersede_fn = getattr(worker, "supersede", None)
+                if callable(supersede_fn):
+                    supersede_fn()
+                stop_fn = getattr(worker, "stop_bot", None)
+                if callable(stop_fn):
+                    stop_fn()
+                self._reset_after_stop_or_finish()
+                return
+
             # Re-arm the poll while the run is active.
             root = getattr(self.main_window, "root", None)
             after_fn = getattr(root, "after", None) if root is not None else None
@@ -1300,9 +1392,12 @@ class ControlTab:
     def _start_ui_poll(self) -> None:
         """Start the UI state poll timer for an active painting run."""
         self._stop_ui_poll()
-        # Fresh 100%-finalization tracking for this run (see _poll_ui_state).
+        # Fresh 100%-finalization + stall-watchdog tracking for this run
+        # (see _poll_ui_state).
         self._poll_saw_incomplete = False
         self._poll_full_since = None
+        self._poll_last_painted = None
+        self._poll_painted_stable_since = None
         # Determine mode + reset to a clean 0 baseline before painting.
         if self.progress_bar is not None:
             try:
@@ -1511,7 +1606,7 @@ class ControlTab:
 
     def enable_start_button(self) -> None:
         """Enable buttons after successful analysis and continue pending run if any."""
-        self.start_btn.configure(state="normal")
+        self._set_start_button_enabled(True)
         if self.dry_run_btn is not None:
             self.dry_run_btn.configure(state="normal")
         self.refresh_session_status()
