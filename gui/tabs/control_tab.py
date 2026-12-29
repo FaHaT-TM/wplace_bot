@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox
 from typing import Any
@@ -84,6 +85,9 @@ class ControlTab:
     _pending_dry_run_after_analysis: bool = False
     _ui_poll_id: Any = None
     _ui_poll_running: bool = False
+    _poll_saw_incomplete: bool = False
+    _poll_full_since: float | None = None
+    _painting_completed_reported: bool = False
 
     def __init__(self, parent: Any, main_window: Any) -> None:
         """Initialize the bot control tab."""
@@ -105,6 +109,9 @@ class ControlTab:
         self._pending_dry_run_after_analysis: bool = False
         self._ui_poll_id: Any = None
         self._ui_poll_running: bool = False
+        self._poll_saw_incomplete: bool = False
+        self._poll_full_since: float | None = None
+        self._painting_completed_reported: bool = False
 
         self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
@@ -773,6 +780,18 @@ class ControlTab:
 
     def _start_bot(self) -> None:
         """Validate inputs and start live painting (or Dry-Run if dry_run_var is checked)."""
+        # First line of every Start click, written before any validation or
+        # early return, so a click can never again fail silently: the Log
+        # shows the click happened and which run state it observed. Any
+        # downstream rejection logs an explicit "blocked by:" reason (see
+        # _launch_run / _execute_bot_start).
+        self.log_message(
+            "[DEBUG] Start clicked "
+            f"(gui_running={getattr(self.main_window, 'is_running', False)}, "
+            f"worker_running={getattr(self.bot_worker, 'is_running', False)}, "
+            f"painted={getattr(self.bot_worker, 'painted_count', 0)}/"
+            f"{getattr(self.bot_worker, 'total_to_paint', 0)})"
+        )
         if self.dry_run_var is not None and bool(self.dry_run_var.get()):
             self._start_dry_run()
             return
@@ -861,6 +880,9 @@ class ControlTab:
         self.main_window.save_user_settings()
 
         if self._validate_pixel_limit_for_start() is None:
+            self.log_message(
+                "[DEBUG] Start clicked, blocked by: invalid pixel limit"
+            )
             return
 
         # Supersede any still-running previous bot run immediately so its
@@ -872,6 +894,10 @@ class ControlTab:
         # and do NOT start a paint loop when analysis data is missing. Just
         # log a clear instruction + status and return.
         if not self._has_ready_analysis_data():
+            self.log_message(
+                "[DEBUG] Start clicked, blocked by: no analysis data "
+                "(pixel_map/color_position_map/pixel_size missing)"
+            )
             self.log_message(
                 "Please click 'Analyze Canvas & Palette' on the Setup tab first."
             )
@@ -927,10 +953,38 @@ class ControlTab:
             self.reset_progress_btn.configure(state="normal")
         if self.dry_run_btn is not None:
             self.dry_run_btn.configure(state="normal")
-        self.refresh_session_status()
+        # A failure here (e.g. data_manager getter raising) must never abort
+        # the reset before the completion handlers can set the final status
+        # and write the [INFO] completion line to the Log.
+        try:
+            self.refresh_session_status()
+        except Exception:
+            logger.debug(
+                "Failed to refresh session status during reset", exc_info=True
+            )
         self._update_start_button_state()
         self._reset_progress_bar()
         self._stop_ui_poll()
+        self._poll_saw_incomplete = False
+        self._poll_full_since = None
+
+    def _report_painting_completed(self, total_painted: int) -> None:
+        """Guaranteed 100%-completion report: [INFO] Log line + Completed status.
+
+        Called either by ``on_bot_complete`` (worker delivered its completion
+        message) or by ``_poll_ui_state`` (worker reached 100% but its thread
+        is stuck before it can deliver ``bot_complete``). The status is set
+        first so it survives even if the Log widget write were to fail; the
+        log line is emitted only once per run. Re-arming happens in
+        ``_prepare_bot_start``.
+        """
+        if self.status_label is not None:
+            self.status_label.configure(text="Completed")
+        if not getattr(self, "_painting_completed_reported", False):
+            self._painting_completed_reported = True
+            self.log_message(
+                f"[INFO] Painting completed. Total pixels painted: {total_painted}"
+            )
 
     def _stop_bot(self) -> None:
         """Immediately halt reanalysis and/or active painting (Emergency Stop).
@@ -988,6 +1042,11 @@ class ControlTab:
 
     def _prepare_bot_start(self, *, dry_run: bool = False) -> None:
         """Prepare UI controls for active bot or Dry-Run execution."""
+        # Re-arm the 100%-completion reporting for this new run (see
+        # _report_painting_completed / _poll_ui_state finalization).
+        self._painting_completed_reported = False
+        self._poll_saw_incomplete = False
+        self._poll_full_since = None
         self.main_window.is_running = True
         self.start_btn.configure(state="disabled")
         if self.resume_btn is not None:
@@ -1036,6 +1095,9 @@ class ControlTab:
                 self.stop_btn.configure(state="disabled")
             self._update_start_button_state()
             self.refresh_session_status()
+            self.log_message(
+                "[DEBUG] Start clicked, blocked by: invalid pixel limit"
+            )
             self.status_label.configure(text="Ready")
             return
 
@@ -1192,6 +1254,41 @@ class ControlTab:
                 except Exception:
                     logger.debug("Failed to update status label in poll", exc_info=True)
 
+            # --- 100% completion finalization (v1.0.33) ---
+            # painted_count only reaches total AFTER the final click has
+            # returned, so a sustained 100% means the painting itself is
+            # done. If the worker thread then stalls anywhere before
+            # delivering bot_complete (in-loop checkpoint fsync, post-loop
+            # teardown, blocking mouse call), the UI would otherwise sit on
+            # "Painting ... (100%)" forever with Start unreachable. Finalize
+            # here instead: [INFO] line + Completed status + full UI reset,
+            # exactly as on_bot_complete would. Guards: this run must have
+            # been observed below 100% first (ignores stale counts from a
+            # previous run before the new worker resets them), 100% must be
+            # sustained for >=1s, and the worker must have made no progress
+            # for >=1s (a live, actively finishing worker delivers
+            # bot_complete itself).
+            if total > 0 and painted < total:
+                self._poll_saw_incomplete = True
+                self._poll_full_since = None
+            elif (
+                total > 0
+                and painted >= total
+                and getattr(self, "_poll_saw_incomplete", False)
+            ):
+                now = time.monotonic()
+                full_since: float | None = getattr(self, "_poll_full_since", None)
+                if full_since is None:
+                    self._poll_full_since = now
+                    full_since = now
+                last_progress = float(
+                    getattr(worker, "_last_progress_monotonic", 0.0) or 0.0
+                )
+                if now - full_since >= 1.0 and now - last_progress >= 1.0:
+                    self._report_painting_completed(painted)
+                    self._reset_after_stop_or_finish()
+                    return
+
             # Re-arm the poll while the run is active.
             root = getattr(self.main_window, "root", None)
             after_fn = getattr(root, "after", None) if root is not None else None
@@ -1203,6 +1300,9 @@ class ControlTab:
     def _start_ui_poll(self) -> None:
         """Start the UI state poll timer for an active painting run."""
         self._stop_ui_poll()
+        # Fresh 100%-finalization tracking for this run (see _poll_ui_state).
+        self._poll_saw_incomplete = False
+        self._poll_full_since = None
         # Determine mode + reset to a clean 0 baseline before painting.
         if self.progress_bar is not None:
             try:
@@ -1341,12 +1441,10 @@ class ControlTab:
                 f"Bot stopped - pixel limit reached! Total pixels painted: {total_painted}"
             )
         else:
-            self.status_label.configure(
-                text=f"Painting complete! ({total_painted} pixels)"
-            )
-            self.log_message(
-                f"Painting completed successfully! Total pixels painted: {total_painted}"
-            )
+            # Guaranteed completion report: "[INFO] Painting completed." in
+            # the Log and "Completed" status (deduplicated with the poll
+            # finalizer in case it fired first).
+            self._report_painting_completed(total_painted)
 
     def on_bot_error(self, error_message: str) -> None:
         """Handle bot error and restore Start / Resume / Dry Run / Stop states."""

@@ -1108,7 +1108,8 @@ def test_on_bot_complete_restores_all_controls(
     """``on_bot_complete`` must restore every control via the unified reset."""
     tab = _make_control_tab(monkeypatch)
     buttons = _install_recording_buttons(tab)
-    tab.log_message = lambda _m: None
+    logged: list[str] = []
+    tab.log_message = logged.append
     progress_values: list[float] = []
     tab.progress_var = types.SimpleNamespace(set=progress_values.append)
     tab.main_window.is_running = True
@@ -1128,7 +1129,10 @@ def test_on_bot_complete_restores_all_controls(
     assert progress_values and progress_values[-1] == 0.0
     assert tab.progress_bar.stopped is True
     assert tab._ui_poll_id is None
-    assert tab.status_label.text == "Painting complete! (261 pixels)"
+    # v1.0.33: guaranteed completion report — status "Completed" and the
+    # exact "[INFO] Painting completed." line in the Log.
+    assert tab.status_label.text == "Completed"
+    assert any("[INFO] Painting completed." in m for m in logged)
 
 
 def test_on_bot_error_restores_all_controls(
@@ -1222,3 +1226,133 @@ def test_launch_run_does_not_force_clear_live_thread_below_100pct(
     assert tab._launch_calls["executed"] == ["start"]
     logged = tab._launch_calls["logged"]
     assert not any("force-clearing stale" in msg for msg in logged)
+
+
+# ---------------------------------------------------------------------------
+# Fix (v1.0.33): Start click always logs (no silent returns), completion
+# markers reach the GUI Log, sustained 100% finalizes to Completed even if
+# the worker thread never delivers bot_complete
+# ---------------------------------------------------------------------------
+
+
+def test_start_bot_logs_click_first_and_blocked_reason_without_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every Start Painting click writes "[DEBUG] Start clicked" as the first
+    Log line, and a rejection writes an explicit "blocked by:" reason —
+    no silent returns in the click chain (v1.0.33)."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=False)
+    tab.dry_run_var = types.SimpleNamespace(get=lambda: False)
+
+    tab._start_bot()
+
+    logged = tab._launch_calls["logged"]
+    assert logged and logged[0].startswith("[DEBUG] Start clicked")
+    assert any("blocked by: no analysis data" in m for m in logged)
+    assert tab._launch_calls["executed"] == []
+
+
+def test_launch_run_logs_blocked_by_invalid_pixel_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invalid pixel limit must log the blocked reason, not return silently."""
+    tab = _make_launch_tab(monkeypatch, has_analysis=True)
+    tab._validate_pixel_limit_for_start = lambda: None
+
+    tab._launch_run(dry_run=False, force_no_reanalyze=False)
+
+    logged = tab._launch_calls["logged"]
+    assert any("blocked by: invalid pixel limit" in m for m in logged)
+    assert tab._launch_calls["executed"] == []
+
+
+def test_poll_finalizes_completed_at_sustained_100pct(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the worker stalls after the last pixel (bot_complete never arrives),
+    the UI poll finalizes at sustained 100%: [INFO] line, Completed status,
+    full control reset (v1.0.33)."""
+    tab = _make_control_tab(monkeypatch)
+    buttons = _install_recording_buttons(tab)
+    logged: list[str] = []
+    tab.log_message = logged.append
+    tab.main_window.is_running = True
+
+    # Run observed below 100% first (arms the finalizer for THIS run).
+    tab.bot_worker.painted_count = 40
+    tab.bot_worker.total_to_paint = 100
+    tab._poll_ui_state()
+    assert "Session progress: 40 / 100" in (tab.status_label.text or "")
+
+    # Last pixel done; 100% is sustained and progress has gone stale (the
+    # worker thread is stuck before delivering bot_complete).
+    tab.bot_worker.painted_count = 100
+    tab.bot_worker._last_progress_monotonic = 0.0  # type: ignore[attr-defined]
+    tab._poll_ui_state()  # stamps the full-since time
+    assert "Session progress: 100 / 100" in (tab.status_label.text or "")
+    tab._poll_full_since = time.monotonic() - 2.0
+    tab._ui_poll_id = 9
+
+    tab._poll_ui_state()  # -> finalize
+
+    assert tab.status_label.text == "Completed"
+    assert any("[INFO] Painting completed." in m for m in logged)
+    assert tab.main_window.is_running is False
+    assert buttons["start_btn"].state == "normal"
+    assert buttons["stop_btn"].state == "disabled"
+    assert tab._ui_poll_id is None
+
+    # A late bot_complete from the worker must not duplicate the [INFO] line
+    # or clobber the Completed status.
+    tab.on_bot_complete(100, limit_reached=False)
+    assert tab.status_label.text == "Completed"
+    assert sum("[INFO] Painting completed." in m for m in logged) == 1
+
+
+def test_bot_worker_markers_reach_gui_logger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """[DEBUG] Loop finished / Entering finally must go through the
+    PlaceBotLogger (GUI callback -> on-screen Log), not only the stdlib
+    module logger (v1.0.33)."""
+    worker = _make_worker()
+    infos: list[str] = []
+    worker.logger = types.SimpleNamespace(  # type: ignore[assignment]
+        info=infos.append,
+        bot_start=lambda *a, **kw: None,
+        bot_progress=lambda *a, **kw: None,
+        warning=lambda *a, **kw: None,
+        error=lambda *a, **kw: None,
+        debug=lambda *a, **kw: None,
+    )
+    monkeypatch.setattr(worker, "_apply_paint_mode_to_backend", lambda: None)
+    monkeypatch.setattr(worker, "_sync_site_counter", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_flush_checkpoint", lambda *a, **kw: None)
+
+    import core.bot_worker as bot_worker_mod
+
+    plan = types.SimpleNamespace(
+        pixel_limit=0,
+        total_planned_pixels=0,
+        color_entries=(),
+        skipped_unbought_colors=(),
+        click_delay_ms=0,
+    )
+    monkeypatch.setattr(bot_worker_mod, "build_paint_plan", lambda **kw: plan)
+
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+    worker._bot_worker(
+        q,
+        {
+            "enabled_colors": [],
+            "pixel_limit": 0,
+            "tolerance": 0,
+            "delay": 0,
+            "dry_run": False,
+            "paint_mode": "Balanced",
+        },
+        generation=worker._generation,
+    )
+
+    assert "[DEBUG] Loop finished" in infos
+    assert "[DEBUG] Entering finally" in infos
