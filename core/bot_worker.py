@@ -1081,6 +1081,10 @@ class BotWorker:
                     f"({exc}); the run is already complete."
                 )
             _forced_log(module_logger, "[DEBUG] Loop finished")
+            # Also route the marker through the PlaceBotLogger GUI callback:
+            # _forced_log writes to print + the stdlib "core.bot_worker"
+            # logger, which never reaches the on-screen Log widget queue.
+            self.logger.info("[DEBUG] Loop finished")
 
         except BaseException as exc:  # noqa: BLE001 - catch everything incl. SystemExit
             # Catch BaseException so even non-Exception crashes (e.g. a Tcl
@@ -1156,6 +1160,8 @@ class BotWorker:
                         )
         finally:
             _forced_log(module_logger, "[DEBUG] Entering finally")
+            # Route the marker to the GUI Log as well (see Loop finished note).
+            self.logger.info("[DEBUG] Entering finally")
             # Guaranteed cleanup: cancel the watchdog and reset ALL run flags
             # so a finished run (limit reached, all pixels done, or cancelled
             # by mouse / ESC) never keeps the UI blocked. Clearing stop_event
@@ -1281,7 +1287,21 @@ class BotWorker:
                 )
 
             if total_pixels_painted % CHECKPOINT_INTERVAL_PIXELS == 0:
-                self._flush_checkpoint("in_progress")
+                # Bounded in-loop checkpoint flush: an unbounded fsync here
+                # (AV lock, slow/synced volume) stalls the paint loop AFTER
+                # painted_count was already updated, so the UI would sit at
+                # that percentage (possibly 100%) forever — never reaching the
+                # loop-exit path, bot_complete, or the finally reset.
+                try:
+                    _call_with_timeout(
+                        lambda: self._flush_checkpoint("in_progress"),
+                        timeout=POST_LOOP_BEST_EFFORT_TIMEOUT_S,
+                    )
+                except TimeoutError as timeout_exc:
+                    self.logger.warning(
+                        "In-progress checkpoint flush timed out "
+                        f"({timeout_exc}); continuing to paint."
+                    )
 
             if total_pixels_painted >= pixel_limit:
                 break
