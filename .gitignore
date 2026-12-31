@@ -1,4 +1,6 @@
 *.png
+!assets/icon.png
+!assets/icon_source.png
 *.jpg
 *.jpeg
 *.gif

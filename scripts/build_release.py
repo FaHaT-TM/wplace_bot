@@ -25,6 +25,10 @@ ROOT_RELEASE_FILES: tuple[str, ...] = (
     "app.spec",
     "app.py",
     "main.py",
+    "assets/icon.png",
+    "assets/icon.ico",
+    "assets/icon_source.png",
+    "scripts/make_app_icon.py",
 )
 
 SOURCE_PACKAGE_DIRS: tuple[str, ...] = (

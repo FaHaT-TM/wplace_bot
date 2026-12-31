@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import logging
 import os
@@ -11,10 +12,12 @@ import sys
 import tkinter as tk
 import traceback
 from datetime import datetime
+from pathlib import Path
 from tkinter import messagebox
 from typing import Any, ClassVar
 
 import customtkinter as ctk
+from PIL import Image, ImageTk
 
 from core import (
     DEFAULT_DEBUG_DIR,
@@ -35,6 +38,31 @@ MAX_MESSAGES_PER_CYCLE: int = 50
 QUEUE_PROCESS_INTERVAL: int = 100  # milliseconds
 WORKER_JOIN_TIMEOUT_SECONDS: float = 1.0
 
+APP_TITLE = "Place Bot - Pixel Art Automation"
+APP_USER_MODEL_ID = "placebot.pixelart.automation"
+TITLEBAR_HEIGHT = 34
+TITLEBAR_BUTTON_WIDTH = 46
+TITLEBAR_MIN_WIDTH = 700
+TITLEBAR_MIN_HEIGHT = 550
+TRANSPARENT_COLOR = "#010101"
+WINDOW_CORNER_RADIUS = 14
+TITLEBAR_BG = "#161B22"
+WINDOW_BG = "#0D1117"
+WINDOW_BORDER = "#21262D"
+TITLE_TEXT_COLOR = "#E6EDF3"
+TITLEBAR_BUTTON_HOVER = "#30363D"
+TITLEBAR_CLOSE_HOVER = "#DA3633"
+IS_WINDOWS = sys.platform == "win32"
+
+
+def app_resource_path(relative: str) -> Path:
+    """Resolve a bundled resource path (PyInstaller ``_MEIPASS`` aware)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    candidate = base / relative
+    if candidate.exists():
+        return candidate
+    return Path(__file__).resolve().parent / relative
+
 
 class PlaceBotGUI:
     """Main GUI application for Place Bot."""
@@ -42,9 +70,19 @@ class PlaceBotGUI:
     def __init__(self, root: tk.Tk) -> None:
         """Initialize the main window, core workers, tabs, and message queue loop."""
         self.root = root
-        self.root.title("Place Bot - Pixel Art Automation")
+        self.root.title(APP_TITLE)
         self.root.geometry(config.get("ui.window_size", "900x700"))
-        self.root.minsize(700, 550)
+        self.root.minsize(TITLEBAR_MIN_WIDTH, TITLEBAR_MIN_HEIGHT)
+
+        if IS_WINDOWS:
+            # Frameless custom window (setup_ui builds the rounded shell);
+            # set the AppUserModelID before the window becomes visible so
+            # the taskbar groups the window under our wolf icon.
+            self._set_app_user_model_id()
+            try:
+                self.root.overrideredirect(True)
+            except tk.TclError:
+                pass
 
         try:
             self.root.tk.call("tk", "scaling", 1.0)
@@ -78,6 +116,24 @@ class PlaceBotGUI:
         # State variables
         self.is_running: bool = False
 
+        # Custom Windows frame (frameless title bar) state
+        self._use_custom_frame: bool = False
+        self._window_frame: ctk.CTkFrame | None = None
+        self._titlebar_frame: ctk.CTkFrame | None = None
+        self._maximize_button: ctk.CTkButton | None = None
+        self._title_icon: ctk.CTkImage | None = None
+        self._window_icon_photo: ImageTk.PhotoImage | None = None
+        self._is_maximized: bool = False
+        self._restore_geometry: str = ""
+        self._drag_offset_x: int = 0
+        self._drag_offset_y: int = 0
+        self._resize_start: tuple[int, int, int, int] | None = None
+        self._resize_axis: str = "both"
+
+        # Load the wolf icon (window/taskbar + title-bar glyph). Must run
+        # after the attribute defaults above so they don't overwrite it.
+        self._setup_app_icon()
+
         # Tab references
         self.notebook: ctk.CTkSegmentedButton | None = None
         self.setup_tab: SetupTab | None = None
@@ -92,7 +148,10 @@ class PlaceBotGUI:
         self._setup_keyboard_shortcuts()
         self.process_queue()
         self.root.after(250, self._trigger_startup_site_sync)
-        self._apply_dark_titlebar()
+        if self._use_custom_frame:
+            self._finalize_custom_frame()
+        else:
+            self._apply_dark_titlebar()
 
     def _trigger_startup_site_sync(self) -> None:
         """Asynchronously check and sync Pixel Limit from wplace.live on startup.
@@ -141,7 +200,15 @@ class PlaceBotGUI:
         ctk.set_default_color_theme("blue")
 
         colors = self._NEVERLOSE_COLORS
-        self.root.configure(bg=colors["bg"], highlightthickness=0)
+        # With the custom Windows frame the root background must stay the
+        # transparent key color (otherwise rounded corners turn square
+        # after a font-size change re-runs this styling).
+        bg = (
+            TRANSPARENT_COLOR
+            if getattr(self, "_use_custom_frame", False)
+            else colors["bg"]
+        )
+        self.root.configure(bg=bg, highlightthickness=0)
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Setup keyboard shortcuts including Ctrl+S and ESC Emergency Stop."""
@@ -195,10 +262,19 @@ class PlaceBotGUI:
 
     def setup_ui(self) -> None:
         """Create the main UI layout."""
-        main_frame = ctk.CTkFrame(self.root, fg_color="transparent")
-        main_frame.pack(fill="both", expand=True, padx=0, pady=0)
-
-        self._create_menu_bar(main_frame)
+        if IS_WINDOWS:
+            # Custom frameless window: rounded shell with a custom title bar
+            # (wolf icon + title + menus + window buttons). Tabs and all
+            # other logic below stay untouched.
+            self._use_custom_frame = True
+            window_frame = self._setup_custom_window_chrome()
+            self._create_title_bar(window_frame)
+            main_frame = ctk.CTkFrame(window_frame, fg_color="transparent")
+            main_frame.pack(fill="both", expand=True)
+        else:
+            main_frame = ctk.CTkFrame(self.root, fg_color="transparent")
+            main_frame.pack(fill="both", expand=True, padx=0, pady=0)
+            self._create_menu_bar(main_frame)
 
         content_frame = ctk.CTkFrame(main_frame, fg_color="transparent")
         content_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -222,6 +298,9 @@ class PlaceBotGUI:
         self._create_tabs(tabs_frame)
 
         self._create_status_bar(main_frame)
+
+        if self._use_custom_frame:
+            self._create_resize_handles(main_frame)
 
     def _on_tab_change(self, selected: str) -> None:
         """Show the tab frame matching the selected segmented-button option."""
@@ -267,21 +346,15 @@ class PlaceBotGUI:
         )
         self.status_label.pack(side="left", padx=10, pady=6)
 
-    def _create_menu_bar(self, parent: ctk.CTkFrame) -> None:
-        """Create a dark custom menu bar with File/View/Tools/Help dropdowns."""
-        colors = self._NEVERLOSE_COLORS
-        menu_bar = ctk.CTkFrame(
-            parent,
-            height=28,
-            fg_color=colors["bg"],
-            corner_radius=0,
-        )
-        menu_bar.pack(fill="x", side="top")
+    def _popup_menu(self, menu: tk.Menu, widget: ctk.CTkButton) -> None:
+        """Show a ``tk.Menu`` popup anchored below ``widget``."""
+        x = widget.winfo_rootx()
+        y = widget.winfo_rooty() + widget.winfo_height()
+        menu.tk_popup(x, y)
 
-        def _popup(menu: tk.Menu, widget: ctk.CTkButton) -> None:
-            x = widget.winfo_rootx()
-            y = widget.winfo_rooty() + widget.winfo_height()
-            menu.tk_popup(x, y)
+    def _build_menus(self) -> dict[str, tk.Menu]:
+        """Build the File/View/Tools/Help ``tk.Menu`` dropdowns."""
+        colors = self._NEVERLOSE_COLORS
 
         def _make_menu() -> tk.Menu:
             return tk.Menu(
@@ -335,26 +408,307 @@ class PlaceBotGUI:
         help_menu.add_command(label="Keyboard Shortcuts", command=self._show_shortcuts)
         help_menu.add_command(label="About", command=self._show_about)
 
-        menus = {
+        return {
             "File": file_menu,
             "View": view_menu,
             "Tools": tools_menu,
             "Help": help_menu,
         }
-        for label, menu in menus.items():
+
+    def _add_menu_buttons(
+        self,
+        parent: ctk.CTkFrame,
+        *,
+        height: int,
+        text_color: str,
+        hover_color: str,
+    ) -> None:
+        """Add compact File/View/Tools/Help buttons into ``parent``."""
+        for label, menu in self._build_menus().items():
             btn = ctk.CTkButton(
-                menu_bar,
+                parent,
                 text=label,
                 width=45,
-                height=24,
+                height=height,
                 fg_color="transparent",
-                hover_color=colors["control"],
-                text_color=colors["text_muted"],
+                hover_color=hover_color,
+                text_color=text_color,
                 corner_radius=0,
                 border_width=0,
             )
-            btn.configure(command=lambda m=menu, w=btn: _popup(m, w))
+            btn.configure(command=lambda m=menu, w=btn: self._popup_menu(m, w))
             btn.pack(side="left", padx=2, pady=2)
+
+    def _create_menu_bar(self, parent: ctk.CTkFrame) -> None:
+        """Create a dark custom menu bar with File/View/Tools/Help dropdowns."""
+        colors = self._NEVERLOSE_COLORS
+        menu_bar = ctk.CTkFrame(
+            parent,
+            height=28,
+            fg_color=colors["bg"],
+            corner_radius=0,
+        )
+        menu_bar.pack(fill="x", side="top")
+        self._add_menu_buttons(
+            menu_bar,
+            height=24,
+            text_color=colors["text_muted"],
+            hover_color=colors["control"],
+        )
+
+    # -- Custom Windows window frame (frameless rounded window) -------------
+
+    def _setup_custom_window_chrome(self) -> ctk.CTkFrame:
+        """Make the window frameless/rounded and return the outer shell frame."""
+        try:
+            self.root.overrideredirect(True)
+        except tk.TclError:
+            pass
+        self.root.configure(bg=TRANSPARENT_COLOR, highlightthickness=0)
+        try:
+            self.root.wm_attributes("-transparentcolor", TRANSPARENT_COLOR)
+        except tk.TclError:
+            logging.getLogger(__name__).debug(
+                "Could not set -transparentcolor window attribute.", exc_info=True
+            )
+        frame = ctk.CTkFrame(
+            self.root,
+            fg_color=WINDOW_BG,
+            corner_radius=WINDOW_CORNER_RADIUS,
+            border_width=1,
+            border_color=WINDOW_BORDER,
+        )
+        frame.pack(fill="both", expand=True, padx=2, pady=2)
+        self._window_frame = frame
+        return frame
+
+    def _set_app_user_model_id(self) -> None:
+        """Set the process AppUserModelID so the taskbar groups our icon."""
+        if not IS_WINDOWS:
+            return
+        try:
+            shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+            shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
+            shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except (AttributeError, OSError):
+            logging.getLogger(__name__).debug(
+                "Could not set AppUserModelID.", exc_info=True
+            )
+
+    def _setup_app_icon(self) -> None:
+        """Set the wolf icon for the window/taskbar and the title-bar glyph."""
+        ico_path = app_resource_path("assets/icon.ico")
+        if ico_path.exists():
+            try:
+                self.root.iconbitmap(default=str(ico_path))
+            except tk.TclError:
+                try:
+                    self.root.iconbitmap(str(ico_path))
+                except tk.TclError:
+                    pass
+        png_path = app_resource_path("assets/icon.png")
+        if not png_path.exists():
+            return
+        try:
+            image = Image.open(png_path)
+            self._window_icon_photo = ImageTk.PhotoImage(
+                image.resize((32, 32), Image.Resampling.LANCZOS)
+            )
+            self.root.wm_iconphoto(True, self._window_icon_photo)  # type: ignore[arg-type]
+            title_image = image.resize((20, 20), Image.Resampling.LANCZOS)
+            self._title_icon = ctk.CTkImage(
+                light_image=title_image, dark_image=title_image, size=(20, 20)
+            )
+        except (OSError, tk.TclError) as exc:
+            logging.getLogger(__name__).debug("Could not load app icon: %s", exc)
+
+    def _create_title_bar(self, parent: ctk.CTkFrame) -> None:
+        """Create the custom title bar: icon, title, menus, window buttons."""
+        bar = ctk.CTkFrame(
+            parent,
+            height=TITLEBAR_HEIGHT,
+            fg_color=TITLEBAR_BG,
+            corner_radius=WINDOW_CORNER_RADIUS,
+        )
+        bar.pack(fill="x", side="top")
+        bar.pack_propagate(False)
+        self._titlebar_frame = bar
+
+        if self._title_icon is not None:
+            ctk.CTkLabel(bar, image=self._title_icon, text="").pack(
+                side="left", padx=(10, 4), pady=7
+            )
+        ctk.CTkLabel(
+            bar,
+            text=APP_TITLE,
+            text_color=TITLE_TEXT_COLOR,
+            font=ctk.CTkFont(size=12),
+        ).pack(side="left", padx=(0, 8), pady=7)
+
+        # Compact File/View/Tools/Help menus inside the title bar.
+        self._add_menu_buttons(
+            bar,
+            height=24,
+            text_color=TITLE_TEXT_COLOR,
+            hover_color=TITLEBAR_BUTTON_HOVER,
+        )
+
+        # Window control buttons (minimize / maximize-restore / close).
+        buttons = ctk.CTkFrame(bar, fg_color="transparent")
+        buttons.pack(side="right")
+
+        def _window_button(
+            text: str, command: Any, hover: str = TITLEBAR_BUTTON_HOVER
+        ) -> ctk.CTkButton:
+            btn = ctk.CTkButton(
+                buttons,
+                text=text,
+                width=TITLEBAR_BUTTON_WIDTH,
+                height=TITLEBAR_HEIGHT,
+                corner_radius=0,
+                fg_color="transparent",
+                hover_color=hover,
+                text_color=TITLE_TEXT_COLOR,
+                font=ctk.CTkFont(size=13),
+                command=command,
+            )
+            btn.pack(side="left")
+            return btn
+
+        _window_button("—", self._minimize_window)
+        self._maximize_button = _window_button("□", self._toggle_maximize)
+        _window_button("✕", self._on_closing, hover=TITLEBAR_CLOSE_HOVER)
+
+        # Dragging by empty title-bar areas moves the window; double-click
+        # toggles maximize/restore (window buttons excluded).
+        self._bind_titlebar_drag(bar)
+
+    def _bind_titlebar_drag(self, widget: tk.Misc) -> None:
+        """Bind drag/double-click handlers to ``widget`` and its children.
+
+        Buttons (menus and window controls) are skipped so their clicks keep
+        working; CTk widgets are composite, hence the recursive walk.
+        """
+        if isinstance(widget, ctk.CTkButton):
+            return
+        widget.bind("<ButtonPress-1>", self._on_titlebar_drag_start)
+        widget.bind("<B1-Motion>", self._on_titlebar_drag_motion)
+        widget.bind("<Double-Button-1>", self._on_titlebar_double_click)
+        for child in widget.winfo_children():
+            self._bind_titlebar_drag(child)
+
+    def _on_titlebar_drag_start(self, event: tk.Event) -> None:
+        """Record the grab offset when a title-bar drag begins."""
+        if self._is_maximized:
+            return
+        self._drag_offset_x = event.x_root - self.root.winfo_x()
+        self._drag_offset_y = event.y_root - self.root.winfo_y()
+
+    def _on_titlebar_drag_motion(self, event: tk.Event) -> None:
+        """Move the frameless window while dragging the title bar."""
+        if self._is_maximized:
+            return
+        x = event.x_root - self._drag_offset_x
+        y = event.y_root - self._drag_offset_y
+        x = max(-50, min(x, self.root.winfo_screenwidth() - 80))
+        y = max(0, min(y, self.root.winfo_screenheight() - 40))
+        self.root.geometry(f"+{x}+{y}")
+
+    def _on_titlebar_double_click(self, _event: tk.Event) -> None:
+        """Toggle maximize/restore on title-bar double-click."""
+        self._toggle_maximize()
+
+    def _minimize_window(self) -> None:
+        """Minimize to the taskbar (restored by clicking the taskbar icon)."""
+        self.root.iconify()
+
+    def _toggle_maximize(self) -> None:
+        """Toggle between maximized (full screen) and restored geometry."""
+        if self._is_maximized:
+            self._is_maximized = False
+            if self._restore_geometry:
+                self.root.geometry(self._restore_geometry)
+            if self._maximize_button is not None:
+                self._maximize_button.configure(text="□")
+            return
+        self._restore_geometry = self.root.geometry()
+        width = self.root.winfo_screenwidth()
+        height = self.root.winfo_screenheight()
+        self.root.geometry(f"{width}x{height}+0+0")
+        self._is_maximized = True
+        if self._maximize_button is not None:
+            self._maximize_button.configure(text="❐")
+
+    def _create_resize_handles(self, parent: ctk.CTkFrame) -> None:
+        """Add invisible SE/E/S resize grips for the frameless window."""
+
+        def _grip(cursor: str, axis: str, **place_kw: Any) -> tk.Frame:
+            grip = tk.Frame(parent, bg=WINDOW_BG, cursor=cursor)
+            grip.place(**place_kw)
+
+            def _on_press(event: tk.Event, _axis: str = axis) -> None:
+                self._on_resize_press(event, _axis)
+
+            grip.bind("<ButtonPress-1>", _on_press)
+            grip.bind("<B1-Motion>", self._on_resize_motion)
+            return grip
+
+        _grip("sizee", "x", relx=1.0, rely=0.0, anchor="ne", width=6, relheight=1.0)
+        _grip("sizes", "y", relx=0.0, rely=1.0, anchor="sw", relwidth=1.0, height=6)
+        _grip(
+            "sizenwse", "both", relx=1.0, rely=1.0, anchor="se", width=18, height=18
+        )
+
+    def _on_resize_press(self, event: tk.Event, axis: str) -> None:
+        """Record the start point/size for an edge/corner resize drag."""
+        self._resize_axis = axis
+        self._resize_start = (
+            event.x_root,
+            event.y_root,
+            self.root.winfo_width(),
+            self.root.winfo_height(),
+        )
+
+    def _on_resize_motion(self, event: tk.Event) -> None:
+        """Resize the frameless window from an edge/corner grip drag."""
+        if self._resize_start is None or self._is_maximized:
+            return
+        start_x, start_y, start_w, start_h = self._resize_start
+        width, height = start_w, start_h
+        if self._resize_axis in ("x", "both"):
+            width = max(TITLEBAR_MIN_WIDTH, start_w + event.x_root - start_x)
+        if self._resize_axis in ("y", "both"):
+            height = max(TITLEBAR_MIN_HEIGHT, start_h + event.y_root - start_y)
+        self.root.geometry(f"{width}x{height}")
+
+    def _finalize_custom_frame(self) -> None:
+        """Pin the frameless window to the taskbar and re-map it.
+
+        ``overrideredirect`` windows are tool windows by default; clearing
+        ``WS_EX_TOOLWINDOW`` and setting ``WS_EX_APPWINDOW`` gives the window
+        a proper taskbar button (minimize/restore via the taskbar icon).
+        """
+        if not IS_WINDOWS:
+            return
+        try:
+            self.root.update_idletasks()
+            hwnd = self.root.winfo_id()
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32.GetWindowLongW.restype = ctypes.c_int
+            exstyle = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+            exstyle = (exstyle & ~0x00000080) | 0x00040000  # ^TOOLWINDOW | APPWINDOW
+            user32.SetWindowLongW(hwnd, -20, exstyle)
+        except (AttributeError, OSError, tk.TclError):
+            logging.getLogger(__name__).debug(
+                "Could not pin frameless window to the taskbar.", exc_info=True
+            )
+        try:
+            self.root.withdraw()
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
 
     def _open_path_in_os(self, target_path: str, label: str) -> None:
         """Open a file or directory in the OS default viewer / file manager."""

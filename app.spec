@@ -46,6 +46,8 @@ except Exception:
 BUNDLED_DATAS = [
     ("colors.json", "."),
     ("config.json", "."),
+    ("assets/icon.png", "assets"),
+    ("assets/icon.ico", "assets"),
 ]
 
 a = Analysis(
@@ -86,4 +88,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon="assets/icon.ico",
 )
