@@ -235,11 +235,56 @@ def center_on_square(image: Image.Image, size: int = PNG_SIZE) -> Image.Image:
     return canvas
 
 
+def crop_upper_content(image: Image.Image, fraction: float = 0.55) -> Image.Image:
+    """Crop to the top ``fraction`` of the content bounding box.
+
+    The current artwork is a tall figure; for a small app icon the head,
+    shoulders and the fan of eye-hands read far better than a shrunken
+    full-body silhouette whose details turn to mush. Only the top part of
+    the bounding box is kept.
+    """
+    bbox = image.getbbox()
+    if bbox is None:
+        return image
+    height = bbox[3] - bbox[1]
+    lower = bbox[1] + max(1, round(height * fraction))
+    return image.crop((bbox[0], bbox[1], bbox[2], min(bbox[3], lower)))
+
+
+def add_light_outline(
+    image: Image.Image,
+    color: tuple[int, int, int] = (214, 196, 196),
+    *,
+    radius_ratio: float = 0.007,
+    strength: float = 0.65,
+) -> Image.Image:
+    """Add a soft light halo behind the artwork for dark surfaces.
+
+    The silhouette is near-black and disappears on the dark title bar
+    (#161B22). Dilating the alpha channel and compositing a light halo
+    underneath gives the figure a thin bright rim so it stays readable,
+    while remaining subtle on light backgrounds where the dark art already
+    contrasts.
+    """
+    rgba = image.convert("RGBA")
+    radius = max(1, round(min(rgba.size) * radius_ratio))
+    dilated = rgba.getchannel("A").filter(ImageFilter.MaxFilter(radius * 2 + 1))
+    halo_alpha = dilated.point(lambda value: int(value * strength))
+    halo = Image.new("RGBA", rgba.size, (*color, 0))
+    halo.putalpha(halo_alpha)
+    halo.alpha_composite(rgba)
+    return halo
+
+
 def build_assets(source: Path, out_dir: Path) -> tuple[Path, Path]:
     """Generate ``icon.png`` and multi-size ``icon.ico`` into ``out_dir``."""
     with Image.open(source) as opened:
         transparent = to_transparent_rgba(opened)
-    square = center_on_square(transparent)
+    # Small icons read better from the head/shoulders/eye-hands fan than
+    # from the full tall figure; the light halo keeps the dark silhouette
+    # visible on the dark title bar/taskbar.
+    focused = add_light_outline(crop_upper_content(transparent))
+    square = center_on_square(focused)
     out_dir.mkdir(parents=True, exist_ok=True)
     png_path = out_dir / "icon.png"
     ico_path = out_dir / "icon.ico"
