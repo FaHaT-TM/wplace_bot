@@ -9,6 +9,8 @@ UI section wiring (combo bound to the paint-order variable).
 from __future__ import annotations
 
 import importlib
+import itertools
+import math
 import random
 import sys
 import types
@@ -76,11 +78,11 @@ EXPECTED_GRID3: dict[str, list[tuple[int, int]]] = {
         (1, 2), (0, 1), (2, 1), (1, 0),
         (1, 1),
     ],
-    # outline (all but center) in default order, then interior
+    # outline: onion-peel layers (perimeter, then center), each layer
+    # walked angularly around the center (1, 1) by atan2(y-1, x-1)
     "outline_first": [
-        (0, 2), (1, 2), (2, 2),
-        (0, 1), (2, 1),
-        (0, 0), (1, 0), (2, 0),
+        (0, 0), (1, 0), (2, 0), (2, 1),
+        (2, 2), (1, 2), (0, 2), (0, 1),
         (1, 1),
     ],
     # snake: rows bottom-to-top, even rows L→R, odd rows R→L
@@ -224,6 +226,104 @@ def test_apply_paint_order_to_plan_sorts_inside_each_color_group() -> None:
     # Counts unchanged; original frozen plan untouched.
     assert ordered.total_planned_pixels == 5
     assert _positions(list(plan.color_entries[0].targets)) == [(0, 2), (2, 0), (1, 1)]
+
+
+def _plan_from_entries(entries: list[ColorPlanEntry]) -> PaintPlan:
+    total = sum(e.planned_count for e in entries)
+    return PaintPlan(
+        pixel_limit=max(1, total),
+        tolerance=1,
+        click_delay_ms=0,
+        palette_switch_delay_s=0.2,
+        total_detected_pixels=total,
+        total_matching_unpainted=total,
+        total_planned_pixels=total,
+        total_deferred_by_limit=0,
+        limit_will_be_reached=False,
+        color_entries=tuple(entries),
+        active_color_switches=max(0, len(entries) - 1),
+        skipped_unbought_colors=(),
+        missing_palette_colors=(),
+        out_of_bounds_skipped=0,
+        estimated_seconds=0.0,
+    )
+
+
+def test_outline_first_peels_layers_across_colors() -> None:
+    """Onion-peel over the WHOLE drawing: outer ring -> inner ring -> center.
+
+    Layers are computed on the combined pixel set (all colors), walked
+    angularly around the drawing center, and grouped by color inside
+    each layer (plan rebuilt as layer x color segments).
+    """
+    perimeter = [
+        (x, y) for y in range(5) for x in range(5) if x in (0, 4) or y in (0, 4)
+    ]
+    inner_ring = [
+        (x, y) for y in range(1, 4) for x in range(1, 4) if (x, y) != (2, 2)
+    ]
+    entry_a = _entry(1, perimeter + [(2, 2)])  # red: outer ring + very center
+    entry_b = _entry(2, inner_ring)  # blue: middle ring
+    plan = _plan_from_entries([entry_a, entry_b])
+
+    ordered = apply_paint_order_to_plan(plan, "outline_first")
+
+    # Layer-major across colors: L0 red perimeter, L1 blue ring, L2 red center.
+    assert [e.color_id for e in ordered.color_entries] == [1, 2, 1]
+    assert [len(e.targets) for e in ordered.color_entries] == [16, 8, 1]
+    assert _positions(list(ordered.color_entries[2].targets)) == [(2, 2)]
+    # L0 segment is exactly the perimeter, walked by non-decreasing angle.
+    first = _positions(list(ordered.color_entries[0].targets))
+    assert set(first) == set(perimeter)
+    angles = [math.atan2(y - 2, x - 2) for x, y in first]
+    assert angles == sorted(angles)
+    # L1 segment is exactly the inner ring (angular order is implied by L0).
+    second = _positions(list(ordered.color_entries[1].targets))
+    assert set(second) == set(inner_ring)
+    # Nothing lost/duplicated; segment counts honest; original plan untouched.
+    all_pos = [p for e in ordered.color_entries for p in _positions(list(e.targets))]
+    assert sorted(all_pos) == sorted(perimeter + inner_ring + [(2, 2)])
+    assert [e.planned_count for e in ordered.color_entries] == [16, 8, 1]
+    assert ordered.active_color_switches == 2
+    assert ordered.total_planned_pixels == plan.total_planned_pixels
+    assert [e.color_id for e in plan.color_entries] == [1, 2]
+
+
+def test_random_scatter_mixes_colors_globally() -> None:
+    """Random (Scatter): the WHOLE pixel stream is shuffled across colors.
+
+    Colors must be interleaved (many same-color runs), not two solid
+    per-color blocks; segments are maximal runs so the palette is
+    clicked only when the color actually changes.
+    """
+    entry_a = _entry(1, [(x, 0) for x in range(6)])
+    entry_b = _entry(2, [(x, 1) for x in range(6)])
+    plan = _plan_from_entries([entry_a, entry_b])
+
+    ordered = apply_paint_order_to_plan(
+        plan, "random_scatter", rng=random.Random(7)
+    )
+
+    color_seq = [e.color_id for e in ordered.color_entries for _ in e.targets]
+    runs = 1 + sum(1 for a, b in itertools.pairwise(color_seq) if a != b)
+    assert runs > 4, color_seq  # interleaved, not grouped blocks
+    seg_colors = [e.color_id for e in ordered.color_entries]
+    assert all(a != b for a, b in itertools.pairwise(seg_colors))
+    expected = sorted([(x, 0) for x in range(6)] + [(x, 1) for x in range(6)])
+    got = sorted(
+        p for e in ordered.color_entries for p in _positions(list(e.targets))
+    )
+    assert got == expected
+    assert sum(e.planned_count for e in ordered.color_entries) == 12
+    assert ordered.active_color_switches == len(ordered.color_entries) - 1
+    # Seeded reproducibility of the full segmentation.
+    again = apply_paint_order_to_plan(
+        plan, "random_scatter", rng=random.Random(7)
+    )
+    assert [e.color_id for e in again.color_entries] == seg_colors
+    assert [_positions(list(e.targets)) for e in again.color_entries] == [
+        _positions(list(e.targets)) for e in ordered.color_entries
+    ]
 
 
 # ---------------------------------------------------------------------------
