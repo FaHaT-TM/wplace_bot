@@ -1740,3 +1740,123 @@ def test_site_sync_visual_refresh_skips_entry_while_user_editing(
     assert entry.ops == []
     # Model value still updated for validation/save purposes.
     assert 1125 in var_values
+
+
+# ---------------------------------------------------------------------------
+# Feature (v1.0.36): Painting Type order applied by the worker (live + Dry-Run)
+# ---------------------------------------------------------------------------
+
+
+def _run_worker_capturing_sorted_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    config_extra: dict[str, Any],
+    dry_run: bool = False,
+) -> list[tuple[int, int]]:
+    """Run _bot_worker on the diagonal 3-pixel entry and capture the order
+    in which targets reach the paint/simulation step."""
+    worker = _make_worker()
+    worker.is_running = True
+    monkeypatch.setattr(worker, "_apply_paint_mode_to_backend", lambda: None)
+    monkeypatch.setattr(worker, "_sync_site_counter", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_flush_checkpoint", lambda *a, **kw: None)
+
+    captured: list[list[tuple[int, int]]] = []
+
+    def _capture_paint(entry: Any, *_a: Any, **_kw: Any) -> int:
+        captured.append([t[0] for t in entry.targets])
+        return entry.planned_count
+
+    def _capture_dry(plan: Any, **_kw: Any) -> None:
+        captured.append([t[0] for t in plan.color_entries[0].targets])
+
+    monkeypatch.setattr(worker, "_paint_planned_entry", _capture_paint)
+    monkeypatch.setattr(worker, "_run_dry_run_simulation", _capture_dry)
+
+    import core.bot_worker as bot_worker_mod
+
+    plan = types.SimpleNamespace(
+        pixel_limit=3,
+        total_planned_pixels=3,
+        color_entries=(_make_entry(3),),
+        skipped_unbought_colors=(),
+        click_delay_ms=0,
+    )
+    monkeypatch.setattr(bot_worker_mod, "build_paint_plan", lambda **kw: plan)
+    config = {
+        "enabled_colors": [],
+        "pixel_limit": 3,
+        "tolerance": 0,
+        "delay": 0,
+        "dry_run": dry_run,
+        "paint_mode": "Balanced",
+        **config_extra,
+    }
+    worker._bot_worker(queue.Queue(), config, generation=worker._generation)
+    assert captured, "paint/simulation step was never reached"
+    return captured[0]
+
+
+def test_worker_applies_paint_order_top_to_bottom_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """config paint_order=top_to_bottom paints the diagonal top-first;
+    absent config falls back to the bottom-to-top default (v1.0.36)."""
+    ordered = _run_worker_capturing_sorted_targets(
+        monkeypatch, config_extra={"paint_order": "top_to_bottom"}
+    )
+    assert ordered == [(0, 0), (1, 1), (2, 2)]
+
+    ordered_default = _run_worker_capturing_sorted_targets(
+        monkeypatch, config_extra={}
+    )
+    assert ordered_default == [(2, 2), (1, 1), (0, 0)]
+
+
+def test_worker_applies_paint_order_in_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dry-Run honors the same Painting Type so every style can be previewed
+    before real painting (v1.0.36)."""
+    ordered = _run_worker_capturing_sorted_targets(
+        monkeypatch,
+        config_extra={"paint_order": "right_to_left"},
+        dry_run=True,
+    )
+    assert ordered == [(2, 2), (1, 1), (0, 0)]
+
+
+def test_selected_paint_order_from_var_and_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_selected_paint_order resolves display names, legacy values, and a
+    missing variable to the canonical default (v1.0.36)."""
+    tab = _make_control_tab(monkeypatch)
+
+    tab.paint_order_var = types.SimpleNamespace(get=lambda: "Bottom to Top")
+    assert tab._selected_paint_order().id == "bottom_to_top"
+
+    tab.paint_order_var = types.SimpleNamespace(get=lambda: "Center Out")
+    assert tab._selected_paint_order().id == "center_out"
+
+    tab.paint_order_var = None
+    assert tab._selected_paint_order().id == "bottom_to_top"
+
+
+def test_on_paint_order_change_updates_desc_and_saves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing Painting Type updates the description label and persists."""
+    tab = _make_control_tab(monkeypatch)
+    saved: list[str] = []
+    tab._debounced_save = lambda: saved.append("save")  # type: ignore[method-assign]
+    desc_kwargs: list[dict[str, Any]] = []
+    tab.paint_order_desc_label = types.SimpleNamespace(
+        configure=lambda **kw: desc_kwargs.append(kw)
+    )
+    tab.paint_order_var = types.SimpleNamespace(get=lambda: "Random (Scatter)")
+
+    tab._on_paint_order_change()
+
+    assert desc_kwargs and "Random" in str(desc_kwargs[-1].get("text", ""))
+    assert saved == ["save"]

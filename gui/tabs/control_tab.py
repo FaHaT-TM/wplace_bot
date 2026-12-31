@@ -22,6 +22,11 @@ from core.config import (
     validate_pixel_limit,
 )
 from core.exceptions import ConfigError
+from core.paint_order import (
+    PaintOrderMode,
+    list_paint_order_modes,
+    resolve_paint_order,
+)
 from core.paint_planner import format_duration
 from core.paint_speed import (
     PaintingMode,
@@ -101,6 +106,9 @@ class ControlTab:
     paint_mode_var: Any = None
     paint_mode_combo: Any = None
     paint_mode_desc_label: Any = None
+    paint_order_var: Any = None
+    paint_order_combo: Any = None
+    paint_order_desc_label: Any = None
     _manual_limit_override: bool = False
     _sync_in_progress: bool = False
     _pending_start_after_analysis: bool = False
@@ -162,6 +170,9 @@ class ControlTab:
         self.paint_mode_var = None
         self.paint_mode_combo = None
         self.paint_mode_desc_label = None
+        self.paint_order_var = None
+        self.paint_order_combo = None
+        self.paint_order_desc_label = None
 
         self._create_ui()
 
@@ -418,6 +429,7 @@ class ControlTab:
         dry_run_switch.pack(side="left", padx=(20, 0))
 
         self._create_paint_mode_section(bot_settings_frame)
+        self._create_paint_order_section(bot_settings_frame)
 
         self._update_start_button_state()
         self.refresh_session_status()
@@ -477,6 +489,66 @@ class ControlTab:
         mode = self._selected_paint_mode()
         if self.paint_mode_desc_label is not None:
             self.paint_mode_desc_label.configure(text=mode.description)
+        self._debounced_save()
+
+    def _create_paint_order_section(self, parent: Any) -> None:
+        """Create the Painting Type (pixel order) selector section.
+
+        Placed directly below Painting Speed, in the same style. The saved
+        preference may contain a legacy value (``"Bottom to Top"`` or
+        ``"(Default)"`` from old settings files) — it is normalized to the
+        canonical ``"Bottom to Top (Default)"`` display name here.
+        """
+        order_frame = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
+        order_frame.pack(fill="x", pady=(10, 0))
+
+        ctk.CTkLabel(
+            order_frame, text="Painting Type:", text_color=COLORS["text"]
+        ).pack(side="left")
+
+        saved_order = str(
+            self.data_manager.user_settings["preferences"].get(
+                "paint_order", "bottom_to_top"
+            )
+        )
+        resolved_order = resolve_paint_order(saved_order)
+        self.paint_order_var = tk.StringVar(value=resolved_order.name)
+        self.paint_order_combo = ctk.CTkOptionMenu(
+            order_frame,
+            values=[mode.name for mode in list_paint_order_modes()],
+            command=lambda _value: self._on_paint_order_change(),
+            variable=self.paint_order_var,
+            **OPTION_MENU_STYLE,  # type: ignore[arg-type]
+        )
+        self.paint_order_combo.set(resolved_order.name)
+        self.paint_order_combo.pack(side="left", padx=(8, 0))
+
+        self.paint_order_desc_label = ctk.CTkLabel(
+            order_frame,
+            text=resolved_order.description,
+            text_color=COLORS["text_muted"],
+        )
+        self.paint_order_desc_label.pack(side="left", padx=(10, 0))
+
+    def _selected_paint_order(self) -> PaintOrderMode:
+        """Resolve the currently selected Painting Type from the combobox.
+
+        Returns the canonical mode (by id) passed to the worker in the run
+        config. Legacy display values are normalized, so old settings such
+        as ``"Bottom to Top"`` resolve to the default mode.
+        """
+        selected_name = (
+            self.paint_order_var.get()
+            if getattr(self, "paint_order_var", None) is not None
+            else ""
+        )
+        return resolve_paint_order(selected_name)
+
+    def _on_paint_order_change(self) -> None:
+        """Update order description and persist the new selection."""
+        mode = self._selected_paint_order()
+        if getattr(self, "paint_order_desc_label", None) is not None:
+            self.paint_order_desc_label.configure(text=mode.description)
         self._debounced_save()
 
     def _create_log_frame(self) -> None:
@@ -1212,6 +1284,7 @@ class ControlTab:
             "delay": int(self.main_window.setup_tab.delay_var.get()),
             "dry_run": dry_run,
             "paint_mode": self._selected_paint_mode().id,
+            "paint_order": self._selected_paint_order().id,
             "auto_sync_site_limit": self.auto_sync_enabled,
             "manual_limit_override": bool(
                 getattr(self, "_manual_limit_override", False)

@@ -486,6 +486,11 @@ class PlaceBotGUI:
                 self.data_manager.update_preference(
                     "paint_mode", self.control_tab.paint_mode_var.get()
                 )
+            paint_order_var = getattr(self.control_tab, "paint_order_var", None)
+            if paint_order_var is not None:
+                self.data_manager.update_preference(
+                    "paint_order", paint_order_var.get()
+                )
 
         self.data_manager.update_preference("font_scale", self.font_scale)
 

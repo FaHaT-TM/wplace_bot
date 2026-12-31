@@ -13,6 +13,11 @@ from typing import Any, Protocol, cast
 
 from .image_io import save_rgb_image
 from .logger import get_logger
+from .paint_order import (
+    apply_paint_order_to_plan,
+    normalize_paint_order,
+    resolve_paint_order,
+)
 from .paint_planner import (
     DEFAULT_DRY_RUN_IMAGE,
     ColorPlanEntry,
@@ -1068,6 +1073,20 @@ class BotWorker:
                 f"paint plan built: {len(plan.color_entries)} color entr(y/ies), "
                 f"{plan.total_planned_pixels} planned pixel(s).",
             )
+
+            # Apply the selected Painting Type INSIDE each color group: the
+            # planner's palette-switch optimization (one swatch click per
+            # color) is unchanged, only the per-color click sequence is
+            # reordered. This single plan feeds live painting, the Dry-Run
+            # simulation and Resume (the planner already excluded painted
+            # positions), so all three honor the chosen order.
+            paint_order_id = normalize_paint_order(config.get("paint_order"))
+            if plan.color_entries:
+                plan = apply_paint_order_to_plan(plan, paint_order_id)
+                _forced_log(module_logger, f"paint order: {paint_order_id}.")
+                self.logger.info(
+                    f"Painting order: {resolve_paint_order(paint_order_id).name}"
+                )
 
             if (
                 not plan.color_entries
