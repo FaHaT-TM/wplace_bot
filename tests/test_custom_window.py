@@ -38,6 +38,20 @@ def test_maximize_uses_current_monitor_work_area() -> None:
     assert "_current_monitor_work_area" in src
 
 
+def test_minimize_restore_roundtrip() -> None:
+    """Minimize must toggle override-redirect off, iconify, and restore on Map.
+
+    ``ShowWindow(SW_MINIMIZE)`` on an override-redirect window without
+    WS_MINIMIZEBOX left a clipped mini-frame hanging on Windows 10.
+    """
+    src = _app_source()
+    assert "self._saved_geometry = self.root.geometry()" in src
+    assert "self.root.overrideredirect(False)" in src
+    assert "self._is_minimized = True" in src
+    assert 'bind("<Map>", self._on_window_mapped)' in src
+    assert "0x00020000" in src  # WS_MINIMIZEBOX in GWL_STYLE
+
+
 def test_shell_bg_color_matches_transparent_key() -> None:
     src = _app_source()
     assert "bg_color=TRANSPARENT_COLOR" in src
