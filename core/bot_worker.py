@@ -185,6 +185,11 @@ class BotWorker:
         # and reports last_step as the exact step that hung.
         self.last_heartbeat: float = 0.0
         self.last_step: str = ""
+        # Monotonic time of the last REAL painted/simulated pixel increase
+        # for the current run (v1.0.35). The GUI stall watchdog keys off
+        # this — never off background sync/queue activity — so periodic
+        # site-counter syncs cannot mask a frozen paint loop.
+        self.last_pixel_progress_time: float = 0.0
         self._watchdog: threading.Timer | None = None
         self._tls = threading.local()
         self._paint_mode: PaintingMode = resolve_painting_mode(
@@ -390,7 +395,9 @@ class BotWorker:
         # inherits a stale cancel from the previous emergency stop.
         self.reset_stop_state()
         self.is_running = True
-        self._heartbeat("run starting")
+        self._heartbeat("run starting", force=True)
+        # Pixel-progress watchdog clock starts at launch (v1.0.35).
+        self.last_pixel_progress_time = time.monotonic()
         self._last_progress_monotonic = time.monotonic()
         # The mouse-movement-cancel baseline is captured in the worker thread
         # (see _bot_worker), NOT here: self._get_mouse().position() is a
@@ -496,20 +503,40 @@ class BotWorker:
             return True
         return not self.is_running or self._stop_event.is_set()
 
-    def _heartbeat(self, step: str) -> None:
+    def _heartbeat(self, step: str, *, force: bool = False) -> None:
         """Publish liveness + the step about to run (GUI stall watchdog).
 
         Called immediately BEFORE every potentially blocking external call
         (mouse move/click/position, checkpoint flush, site-counter sync).
         Plain attribute writes are GIL-atomic; the GUI poll thread reads
         them without touching the worker's locks.
+
+        Only the worker thread itself may publish (``force=True`` is used by
+        ``start_bot`` on the main thread at launch): background threads that
+        share this worker object (e.g. a site-counter sync) must not keep
+        the heartbeat fresh / overwrite ``last_step`` while the paint loop
+        is frozen — that masking is exactly what defeated the v1.0.34
+        watchdog at 60% (user-reported).
         """
+        if (
+            not force
+            and self.thread is not None
+            and threading.current_thread() is not self.thread
+        ):
+            return
         self.last_step = step
         self.last_heartbeat = time.monotonic()
 
     def _note_progress(self) -> None:
-        """Record that the bot made progress, resetting the stall watchdog."""
+        """Record that the bot made progress, resetting the stall watchdog.
+
+        Called on every real painted/simulated pixel increment (and at each
+        color-entry start), so it is the single source of truth for
+        ``last_pixel_progress_time`` — background sync/queue events never
+        touch it.
+        """
         self._last_progress_monotonic = time.monotonic()
+        self.last_pixel_progress_time = time.monotonic()
         self._heartbeat("painted pixel")
 
     def _sleep_interruptibly(self, duration_seconds: float) -> bool:
@@ -1118,6 +1145,31 @@ class BotWorker:
             end_phase = (
                 "stopped" if (stopped_user or cancelled_by_mouse) else "after_paint"
             )
+            # Every loop exit must name its exact reason in the Log
+            # (v1.0.35): pixel limit, site charge exhausted is reported via
+            # the pre-paint sync branch, mouse cancel, user Stop, supersede,
+            # nothing planned, or normal completion. A silent exit here is
+            # what left the UI frozen at 60% with no explanation.
+            if cancelled_by_mouse:
+                exit_reason = "cancelled by mouse movement"
+            elif stopped_user:
+                exit_reason = "stopped by user"
+            elif self._generation != generation:
+                exit_reason = "superseded by a new run"
+            elif limit_reached:
+                exit_reason = "pixel limit reached"
+            elif plan.total_planned_pixels <= 0 or total_pixels_painted <= 0:
+                exit_reason = "nothing to paint (no planned pixels)"
+            else:
+                exit_reason = "all planned pixels painted"
+            finish_msg = (
+                f"Painting finished: {exit_reason} "
+                f"(painted={total_pixels_painted}/{plan.pixel_limit})"
+            )
+            if cancelled_by_mouse or stopped_user or self._generation != generation:
+                self.logger.warning(finish_msg)
+            else:
+                self.logger.info(finish_msg)
             # Enqueue completion FIRST — before any best-effort, potentially
             # slow disk work (checkpoint flush) or site-counter sync. A hung
             # fsync (AV scan, slow/synced volume) or a hung capture/OCR call

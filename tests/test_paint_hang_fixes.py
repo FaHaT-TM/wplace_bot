@@ -1401,9 +1401,11 @@ def test_start_button_disabled_visual_style(monkeypatch: pytest.MonkeyPatch) -> 
 def test_poll_stall_watchdog_unlocks_controls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Painted stuck at 102/161 with a stale heartbeat: poll must log the
-    stall (with last_step), supersede+stop the worker, and unlock controls
-    — no manual Stop needed (v1.0.34)."""
+    """Painted stuck at 102/161: poll must log the stall (with last step),
+    supersede+stop the worker, and unlock controls — no manual Stop needed.
+    The watchdog keys ONLY on the last real pixel increase (v1.0.35): a
+    FRESH heartbeat/last_step (e.g. kept alive by background auto-sync)
+    must not suppress it (v1.0.34)."""
     tab = _make_control_tab(monkeypatch)
     buttons = _install_recording_buttons(tab)
     logged: list[str] = []
@@ -1422,17 +1424,20 @@ def test_poll_stall_watchdog_unlocks_controls(
     tab.bot_worker.painted_count = 102
     tab.bot_worker.total_to_paint = 161
     tab.bot_worker.last_step = "mouse.click"  # type: ignore[attr-defined]
-    tab.bot_worker.last_heartbeat = 0.0  # type: ignore[attr-defined]
+    # Heartbeat is FRESH (background sync activity) — must not matter.
+    tab.bot_worker.last_heartbeat = time.monotonic()  # type: ignore[attr-defined]
+    # ...but no real pixel was painted for 10s.
+    tab.bot_worker.last_pixel_progress_time = time.monotonic() - 10.0  # type: ignore[attr-defined]
 
-    tab._poll_ui_state()  # stamps the painted-stable clock
-    tab._poll_painted_stable_since = time.monotonic() - 6.0
+    tab._poll_ui_state()  # stamps the poll painted-change clock
+    tab._poll_last_painted_change = time.monotonic() - 10.0
     tab._ui_poll_id = 9
     tab._poll_ui_state()  # -> stall watchdog fires
 
     assert any(
-        "[WARN] Painting stalled / finished without response" in m for m in logged
+        "[WARN] Painting stopped: no pixel progress for 4s" in m for m in logged
     )
-    assert any("last_step=mouse.click" in m for m in logged)
+    assert any("(last step: mouse.click)" in m for m in logged)
     assert "supersede" in calls
     assert "stop" in calls
     assert tab.main_window.is_running is False
@@ -1444,8 +1449,9 @@ def test_poll_stall_watchdog_unlocks_controls(
 def test_poll_stall_watchdog_exempts_site_sync_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """While the worker's active step is the internally deadline-bounded
-    site-counter sync, the stall watchdog must not fire."""
+    """While the worker's active step is the pre-paint, internally
+    deadline-bounded site-counter sync, the stall watchdog must not fire
+    (v1.0.35: only exact pre-first-pixel startup steps are exempt)."""
     tab = _make_control_tab(monkeypatch)
     logged: list[str] = []
     tab.log_message = logged.append
@@ -1454,12 +1460,13 @@ def test_poll_stall_watchdog_exempts_site_sync_step(
     tab.bot_worker.total_to_paint = 161
     tab.bot_worker.last_step = "site counter sync (before_paint)"  # type: ignore[attr-defined]
     tab.bot_worker.last_heartbeat = 0.0  # type: ignore[attr-defined]
+    tab.bot_worker.last_pixel_progress_time = time.monotonic() - 10.0  # type: ignore[attr-defined]
 
     tab._poll_ui_state()
-    tab._poll_painted_stable_since = time.monotonic() - 6.0
+    tab._poll_last_painted_change = time.monotonic() - 10.0
     tab._poll_ui_state()
 
-    assert not any("Painting stalled" in m for m in logged)
+    assert not any("Painting stopped" in m for m in logged)
     assert tab.main_window.is_running is True
 
 
@@ -1529,3 +1536,207 @@ def test_heartbeat_published_by_click_and_progress() -> None:
     worker._note_progress()
     assert worker.last_heartbeat > 0
     assert worker.last_step == "painted pixel"
+
+
+# ---------------------------------------------------------------------------
+# Fix (v1.0.35): pixel-progress stall watchdog, loop-exit reasons in Log,
+# Pixel Limit entry/slider visual refresh after site sync
+# ---------------------------------------------------------------------------
+
+
+def test_paint_entry_updates_last_pixel_progress_time() -> None:
+    """Real painted increments advance last_pixel_progress_time (the ONLY
+    clock the stall watchdog trusts); nothing else may move it."""
+    mouse = _FakeMouse()
+    worker = _make_worker(mouse)
+    worker.is_running = True
+    worker.last_pixel_progress_time = 0.0
+
+    total = worker._paint_planned_entry(
+        _make_entry(2), 0, 2, 0, queue.Queue(), generation=0
+    )
+
+    assert total == 2
+    assert worker.painted_count == 2
+    assert worker.last_pixel_progress_time > 0
+
+
+def _run_worker_with_recording_logger(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    entry_return: int,
+    preset_mouse_moved: bool = False,
+) -> list[str]:
+    """Run _bot_worker on a 3-pixel plan with a recording PlaceBotLogger."""
+    worker = _make_worker()
+    worker.is_running = True
+    worker.mouse_moved = preset_mouse_moved
+    infos: list[str] = []
+    warnings: list[str] = []
+    worker.logger = types.SimpleNamespace(  # type: ignore[assignment]
+        info=infos.append,
+        warning=warnings.append,
+        error=lambda *a, **kw: None,
+        debug=lambda *a, **kw: None,
+        bot_start=lambda *a, **kw: None,
+        bot_progress=lambda *a, **kw: None,
+    )
+    monkeypatch.setattr(worker, "_apply_paint_mode_to_backend", lambda: None)
+    monkeypatch.setattr(worker, "_sync_site_counter", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_flush_checkpoint", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        worker, "_paint_planned_entry", lambda *a, **kw: entry_return
+    )
+
+    import core.bot_worker as bot_worker_mod
+
+    plan = types.SimpleNamespace(
+        pixel_limit=3,
+        total_planned_pixels=3,
+        color_entries=(_make_entry(3),),
+        skipped_unbought_colors=(),
+        click_delay_ms=0,
+    )
+    monkeypatch.setattr(bot_worker_mod, "build_paint_plan", lambda **kw: plan)
+    worker._bot_worker(
+        queue.Queue(),
+        {
+            "enabled_colors": [],
+            "pixel_limit": 3,
+            "tolerance": 0,
+            "delay": 0,
+            "dry_run": False,
+            "paint_mode": "Balanced",
+        },
+        generation=worker._generation,
+    )
+    return infos + warnings
+
+
+def test_bot_worker_logs_exit_reason_pixel_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loop exit on pixel limit must name the reason in the Log (v1.0.35)."""
+    msgs = _run_worker_with_recording_logger(monkeypatch, entry_return=3)
+    assert any("Painting finished: pixel limit reached" in m for m in msgs)
+
+
+def test_bot_worker_logs_exit_reason_cancelled_by_mouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loop exit on mouse cancel must name the reason in the Log (v1.0.35)."""
+    msgs = _run_worker_with_recording_logger(
+        monkeypatch, entry_return=0, preset_mouse_moved=True
+    )
+    assert any("Painting finished: cancelled by mouse movement" in m for m in msgs)
+
+
+class _FakePixelEntry:
+    """CTkEntry stand-in recording delete/insert/focus calls."""
+
+    def __init__(self, focused: bool = False) -> None:
+        self.ops: list[tuple[Any, ...]] = []
+        self._focused = focused
+
+    def delete(self, first: Any, last: Any = None) -> None:
+        self.ops.append(("delete", first, last))
+
+    def insert(self, index: Any, text: str) -> None:
+        self.ops.append(("insert", index, text))
+
+    def focus_get(self) -> Any:
+        return self if self._focused else None
+
+    def configure(self, **_kw: Any) -> None:
+        pass
+
+
+class _FakePixelSlider:
+    def __init__(self) -> None:
+        self.to: Any = None
+        self.sets: list[float] = []
+
+    def configure(self, **kw: Any) -> None:
+        if "to" in kw:
+            self.to = kw["to"]
+
+    def set(self, value: Any) -> None:
+        self.sets.append(value)
+
+
+def _make_pixel_limit_tab(
+    monkeypatch: pytest.MonkeyPatch, *, focused: bool
+) -> tuple[Any, _FakePixelEntry, _FakePixelSlider, list[Any], list[tuple[Any, Any]]]:
+    tab = _make_control_tab(monkeypatch)
+    var_values: list[Any] = []
+    tab.pixel_limit_var = types.SimpleNamespace(set=var_values.append)
+    entry = _FakePixelEntry(focused=focused)
+    slider = _FakePixelSlider()
+    tab.pixel_limit_entry = entry
+    tab.pixel_limit_scale = slider
+    tab.site_sync_label = types.SimpleNamespace(configure=lambda **_kw: None)
+    tab.max_pixel_limit = 5000
+    tab._syncing_pixel_limit = False
+    tab._last_valid_pixel_limit = 92
+    after_calls: list[tuple[Any, Any]] = []
+    tab.main_window = types.SimpleNamespace(
+        is_running=False,
+        root=types.SimpleNamespace(
+            after=lambda ms, fn: after_calls.append((ms, fn)),
+            after_cancel=lambda _t: None,
+        ),
+        save_user_settings=lambda: None,
+    )
+    return tab, entry, slider, var_values, after_calls
+
+
+def _fake_site_reading(available: int, maximum: int) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        available=available,
+        maximum=maximum,
+        source_label="Monitor 1",
+        effective_limit=lambda **_kw: available,
+    )
+
+
+def test_site_sync_visual_refresh_updates_entry_and_slider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a site sync to 1125, the after(0) refresh must rewrite the entry
+    text (delete+insert) and the slider position — not leave the old 92
+    visible (v1.0.35)."""
+    tab, entry, slider, var_values, after_calls = _make_pixel_limit_tab(
+        monkeypatch, focused=False
+    )
+
+    tab.apply_site_counter_reading(_fake_site_reading(1125, 5706), phase="manual")
+
+    # Immediate model update.
+    assert 1125 in var_values
+    # Deferred visual refresh was scheduled with after(0, ...).
+    zero_delay = [fn for ms, fn in after_calls if ms == 0]
+    assert zero_delay, "visual refresh must be scheduled via after(0, ...)"
+    for fn in zero_delay:
+        fn()
+    assert ("delete", 0, "end") in entry.ops
+    assert ("insert", 0, "1125") in entry.ops
+    assert 1125 in slider.sets
+
+
+def test_site_sync_visual_refresh_skips_entry_while_user_editing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the entry has focus (user typing), the visual refresh must not
+    fight the edit — entry ops are skipped (v1.0.35)."""
+    tab, entry, _slider, var_values, after_calls = _make_pixel_limit_tab(
+        monkeypatch, focused=True
+    )
+
+    tab.apply_site_counter_reading(_fake_site_reading(1125, 5706), phase="manual")
+
+    zero_delay = [fn for ms, fn in after_calls if ms == 0]
+    for fn in zero_delay:
+        fn()
+    assert entry.ops == []
+    # Model value still updated for validation/save purposes.
+    assert 1125 in var_values

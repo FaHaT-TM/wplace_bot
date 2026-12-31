@@ -53,18 +53,26 @@ DEBOUNCE_SAVE_MS: int = 500
 # 100 ms timer. This replaces the old per-pixel ``after(0)`` progress spam
 # that starved the UI main thread during long painting runs.
 UI_POLL_INTERVAL_MS: int = 100
-# GUI stall watchdog (v1.0.34): if a run is active but the painted counter
-# has not changed AND the worker heartbeat is stale for this long, the poll
-# declares the worker stalled (frozen inside a blocking call, or finished
-# without delivering bot_complete), logs the last step it froze on, and
-# force-unlocks the controls instead of waiting for a manual Stop.
-STALL_WATCHDOG_SECONDS: float = 5.0
-# Worker heartbeat steps that legitimately run longer than the stall
-# watchdog (internally deadline-bounded phases); the poll must not declare
-# a stall while one of these is the worker's active step.
+# GUI stall watchdog (v1.0.34, reworked v1.0.35): if a run is active but
+# the last REAL painted-pixel increase (BotWorker.last_pixel_progress_time,
+# mirrored by the poll's own painted-change clock) is older than this, the
+# poll declares the worker stalled (frozen inside a blocking call, or
+# finished without delivering bot_complete), logs the last step it froze
+# on, and force-unlocks the controls instead of waiting for a manual Stop.
+# Background auto-sync / queue activity NEVER resets this clock — that
+# masking defeated the heartbeat-based v1.0.34 watchdog at 60%.
+STALL_WATCHDOG_SECONDS: float = 4.0
+# Exact worker steps that only occur BEFORE the first pixel of a run and
+# may legitimately exceed the watchdog (internally deadline-bounded
+# startup phases). The poll must not declare a stall while one of these is
+# the worker's active step. Mid-run steps (mouse.*, checkpoint flush,
+# generic site sync) are deliberately NOT exempt: a stall there with
+# painted already advanced must fire.
 STALL_WATCHDOG_EXEMPT_STEPS: tuple[str, ...] = (
-    "site counter sync",
+    "worker starting",
+    "run starting",
     "mouse backend init",
+    "site counter sync (before_paint)",
     "mouse.position (baseline)",
 )
 
@@ -103,7 +111,7 @@ class ControlTab:
     _poll_full_since: float | None = None
     _painting_completed_reported: bool = False
     _poll_last_painted: int | None = None
-    _poll_painted_stable_since: float | None = None
+    _poll_last_painted_change: float | None = None
 
     def __init__(self, parent: Any, main_window: Any) -> None:
         """Initialize the bot control tab."""
@@ -129,7 +137,7 @@ class ControlTab:
         self._poll_full_since: float | None = None
         self._painting_completed_reported: bool = False
         self._poll_last_painted: int | None = None
-        self._poll_painted_stable_since: float | None = None
+        self._poll_last_painted_change: float | None = None
 
         self.frame = ctk.CTkFrame(parent, fg_color="transparent")
 
@@ -766,7 +774,67 @@ class ControlTab:
                     text_color=COLORS["warning"],
                 )
 
+        # Force the Entry/Slider widgets to repaint the synced value on the
+        # next Tk loop turn (v1.0.35): setting the IntVar alone left the old
+        # manual number (e.g. 92) visible after a sync to 1125.
+        self._schedule_pixel_limit_visual_refresh(synced_limit, slider_max)
+        # The saved-session label must show the actual painted count after
+        # every session/sync (reads in-memory painted_positions).
+        try:
+            self.refresh_session_status()
+        except Exception:
+            logger.debug(
+                "Failed to refresh session status after site sync", exc_info=True
+            )
         self._debounced_save()
+
+    def _schedule_pixel_limit_visual_refresh(
+        self, synced_limit: int, slider_max: int
+    ) -> None:
+        """Repaint Pixel Limit entry + Quick Select slider with synced value.
+
+        Scheduled via ``root.after(0, ...)`` so it runs on the next Tk loop
+        turn after the variable/slider state was set. Skipped entirely while
+        the user is editing the entry (``focus_get() == entry``) so a manual
+        sync never fights in-progress typing. Runs directly only when no Tk
+        root/after is available (headless contexts).
+        """
+
+        def _refresh() -> None:
+            entry = self.pixel_limit_entry
+            if entry is not None:
+                focus_get = getattr(entry, "focus_get", None)
+                if callable(focus_get):
+                    try:
+                        if focus_get() is entry:
+                            return
+                    except Exception:
+                        logger.debug("focus_get failed in pixel refresh", exc_info=True)
+            self._syncing_pixel_limit = True
+            try:
+                if entry is not None:
+                    delete_fn = getattr(entry, "delete", None)
+                    insert_fn = getattr(entry, "insert", None)
+                    if callable(delete_fn) and callable(insert_fn):
+                        delete_fn(0, "end")
+                        insert_fn(0, str(synced_limit))
+                if self.pixel_limit_scale is not None:
+                    self.pixel_limit_scale.configure(to=slider_max)
+                    self.pixel_limit_scale.set(min(synced_limit, slider_max))
+            finally:
+                self._syncing_pixel_limit = False
+
+        root = getattr(self.main_window, "root", None)
+        after_fn = getattr(root, "after", None) if root is not None else None
+        if callable(after_fn):
+            try:
+                after_fn(0, _refresh)
+                return
+            except Exception:
+                logger.debug(
+                    "Failed to schedule pixel-limit visual refresh", exc_info=True
+                )
+        _refresh()
 
     def _validate_pixel_limit_for_start(self) -> int | None:
         """Validate pixel limit before starting bot and show user feedback on error."""
@@ -988,7 +1056,7 @@ class ControlTab:
         self._poll_saw_incomplete = False
         self._poll_full_since = None
         self._poll_last_painted = None
-        self._poll_painted_stable_since = None
+        self._poll_last_painted_change = None
 
     def _report_painting_completed(self, total_painted: int) -> None:
         """Guaranteed 100%-completion report: [INFO] Log line + Completed status.
@@ -1070,7 +1138,7 @@ class ControlTab:
         self._poll_saw_incomplete = False
         self._poll_full_since = None
         self._poll_last_painted = None
-        self._poll_painted_stable_since = None
+        self._poll_last_painted_change = None
         self.main_window.is_running = True
         self._set_start_button_enabled(False)
         if self.resume_btn is not None:
@@ -1338,39 +1406,44 @@ class ControlTab:
                     self._reset_after_stop_or_finish()
                     return
 
-            # --- Stall watchdog (v1.0.34) ---
-            # The worker froze mid-loop (observed at 63%: painted stuck, no
-            # progress events, no bot_complete, Start left disabled). If the
-            # painted counter has not changed for STALL_WATCHDOG_SECONDS AND
-            # the worker heartbeat is equally stale, supersede/stop the stuck
-            # worker and unlock the controls right here — no manual Stop
-            # needed. Steps that legitimately run long (internally
-            # deadline-bounded site-counter sync, backend init, baseline
-            # read) are exempt while they are the worker's active step.
+            # --- Stall watchdog (v1.0.34, reworked v1.0.35) ---
+            # Keyed ONLY on the last REAL painted-pixel increase, never on
+            # heartbeat/queue/sync activity (background auto-sync kept those
+            # fresh while painted froze at 60% in the user report, defeating
+            # the v1.0.34 heartbeat condition). Two clocks, same semantics:
+            # the worker's last_pixel_progress_time (set per real pixel in
+            # _note_progress, reset at launch) and this poll's own
+            # painted-change clock. If neither advanced for
+            # STALL_WATCHDOG_SECONDS while painted < total, supersede/stop
+            # the stuck worker and unlock the controls here — no manual
+            # Stop needed. Only exact pre-first-pixel startup steps (which
+            # occur solely before painting begins) are exempt.
             now_mono = time.monotonic()
             if getattr(self, "_poll_last_painted", None) != painted:
                 self._poll_last_painted = painted
-                self._poll_painted_stable_since = now_mono
-            stable_since = getattr(self, "_poll_painted_stable_since", None)
-            if stable_since is None:
-                self._poll_painted_stable_since = now_mono
-                stable_since = now_mono
-            heartbeat = float(getattr(worker, "last_heartbeat", 0.0) or 0.0)
-            heartbeat_stale = (
-                heartbeat <= 0.0 or (now_mono - heartbeat) >= STALL_WATCHDOG_SECONDS
+                self._poll_last_painted_change = now_mono
+            poll_change: float | None = getattr(
+                self, "_poll_last_painted_change", None
             )
+            if poll_change is None:
+                poll_change = now_mono
+                self._poll_last_painted_change = now_mono
+            worker_pixel_time = float(
+                getattr(worker, "last_pixel_progress_time", 0.0) or 0.0
+            )
+            last_pixel_progress = max(worker_pixel_time, poll_change)
             last_step = str(getattr(worker, "last_step", "") or "")
             exempt_step = last_step.startswith(STALL_WATCHDOG_EXEMPT_STEPS)
             if (
-                now_mono - stable_since >= STALL_WATCHDOG_SECONDS
-                and heartbeat_stale
+                total > 0
+                and painted < total
                 and not exempt_step
+                and now_mono - last_pixel_progress >= STALL_WATCHDOG_SECONDS
             ):
                 self.log_message(
-                    "[WARN] Painting stalled / finished without response "
-                    "— unlocking controls. "
-                    f"(last_step={last_step or 'unknown'}, "
-                    f"painted={painted}/{total})"
+                    f"[WARN] Painting stopped: no pixel progress for "
+                    f"{STALL_WATCHDOG_SECONDS:.0f}s "
+                    f"(last step: {last_step or 'unknown'})"
                 )
                 supersede_fn = getattr(worker, "supersede", None)
                 if callable(supersede_fn):
@@ -1397,7 +1470,7 @@ class ControlTab:
         self._poll_saw_incomplete = False
         self._poll_full_since = None
         self._poll_last_painted = None
-        self._poll_painted_stable_since = None
+        self._poll_last_painted_change = None
         # Determine mode + reset to a clean 0 baseline before painting.
         if self.progress_bar is not None:
             try:
