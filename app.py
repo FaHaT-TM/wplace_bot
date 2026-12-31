@@ -54,6 +54,18 @@ TITLEBAR_BUTTON_HOVER = "#30363D"
 TITLEBAR_CLOSE_HOVER = "#DA3633"
 IS_WINDOWS = sys.platform == "win32"
 
+# Tk cursor specs for the frameless-window resize grips, per axis:
+# (preferred, fallback). X11-only spec names (the sizee / sizes /
+# sizenwse family) raise "bad cursor spec" on Windows Tk and crashed
+# startup in v1.0.37-v1.0.39. The scrollbar double-arrow specs are valid
+# everywhere; for the diagonal corner we try size_nw_se first and fall
+# back to the classic bottom_right_corner spec.
+RESIZE_CURSORS: dict[str, tuple[str, str]] = {
+    "x": ("sb_h_double_arrow", "sb_h_double_arrow"),
+    "y": ("sb_v_double_arrow", "sb_v_double_arrow"),
+    "both": ("size_nw_se", "bottom_right_corner"),
+}
+
 
 def app_resource_path(relative: str) -> Path:
     """Resolve a bundled resource path (PyInstaller ``_MEIPASS`` aware)."""
@@ -662,10 +674,30 @@ class PlaceBotGUI:
             self._maximize_button.configure(text="❐")
 
     def _create_resize_handles(self, parent: ctk.CTkFrame) -> None:
-        """Add invisible SE/E/S resize grips for the frameless window."""
+        """Add invisible SE/E/S resize grips for the frameless window.
 
-        def _grip(cursor: str, axis: str, **place_kw: Any) -> tk.Frame:
-            grip = tk.Frame(parent, bg=WINDOW_BG, cursor=cursor)
+        Cursor specs must be cross-platform Tk names: X11-only names raise
+        ``bad cursor spec`` on Windows Tk and crashed startup. Each grip
+        tries its preferred spec, then a guaranteed-valid fallback, then
+        no cursor at all — widget creation is wrapped in ``try`` so no
+        cursor spec can ever abort GUI startup again.
+        """
+
+        def _grip(axis: str, **place_kw: Any) -> tk.Frame:
+            grip: tk.Frame | None = None
+            for cursor in RESIZE_CURSORS[axis]:
+                try:
+                    grip = tk.Frame(parent, bg=WINDOW_BG, cursor=cursor)
+                    break
+                except tk.TclError:
+                    logging.getLogger(__name__).debug(
+                        "Invalid Tk cursor spec %r for resize grip; "
+                        "trying next fallback.",
+                        cursor,
+                        exc_info=True,
+                    )
+            if grip is None:
+                grip = tk.Frame(parent, bg=WINDOW_BG)
             grip.place(**place_kw)
 
             def _on_press(event: tk.Event, _axis: str = axis) -> None:
@@ -675,11 +707,9 @@ class PlaceBotGUI:
             grip.bind("<B1-Motion>", self._on_resize_motion)
             return grip
 
-        _grip("sizee", "x", relx=1.0, rely=0.0, anchor="ne", width=6, relheight=1.0)
-        _grip("sizes", "y", relx=0.0, rely=1.0, anchor="sw", relwidth=1.0, height=6)
-        _grip(
-            "sizenwse", "both", relx=1.0, rely=1.0, anchor="se", width=18, height=18
-        )
+        _grip("x", relx=1.0, rely=0.0, anchor="ne", width=6, relheight=1.0)
+        _grip("y", relx=0.0, rely=1.0, anchor="sw", relwidth=1.0, height=6)
+        _grip("both", relx=1.0, rely=1.0, anchor="se", width=18, height=18)
 
     def _on_resize_press(self, event: tk.Event, axis: str) -> None:
         """Record the start point/size for an edge/corner resize drag."""
