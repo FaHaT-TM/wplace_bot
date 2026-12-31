@@ -42,6 +42,7 @@ DEFAULT_PREF_REANALYZE_BEFORE_START: bool = True
 DEFAULT_PREF_FONT_SCALE: float = 1.25
 DEFAULT_PREF_AUTO_SYNC_SITE_LIMIT: bool = True
 DEFAULT_PREF_PAINT_MODE: str = "balanced"
+DEFAULT_PREF_PAINT_ORDER: str = "bottom_to_top"
 
 
 def _normalize_region_tuple(region: Any) -> tuple[int, int, int, int] | None:
@@ -204,6 +205,7 @@ class DataManager:
                 "font_scale": DEFAULT_PREF_FONT_SCALE,
                 "auto_sync_site_limit": DEFAULT_PREF_AUTO_SYNC_SITE_LIMIT,
                 "paint_mode": DEFAULT_PREF_PAINT_MODE,
+                "paint_order": DEFAULT_PREF_PAINT_ORDER,
             },
         }
 
