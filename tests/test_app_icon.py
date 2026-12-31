@@ -113,6 +113,36 @@ def test_black_background_source_removed() -> None:
     assert out.getpixel((5, 5))[:3] == (220, 30, 30)
 
 
+def test_crop_upper_content_keeps_top_part() -> None:
+    image = Image.new("RGBA", (20, 40), (0, 0, 0, 0))
+    for y in range(8):
+        for x in range(20):
+            image.putpixel((x, y), (220, 30, 30, 255))  # red "head" on top
+    for y in range(32, 40):
+        for x in range(20):
+            image.putpixel((x, y), (30, 30, 220, 255))  # blue "feet" below
+
+    cropped = make_app_icon.crop_upper_content(image, fraction=0.55)
+    assert cropped.height == 22  # 55% of the 40px content bbox
+    assert cropped.getpixel((10, 4))[:3] == (220, 30, 30)
+    assert cropped.getbbox() == (0, 0, 20, 8)  # bottom (feet) part excluded
+
+
+def test_add_light_outline_creates_halo() -> None:
+    image = Image.new("RGBA", (21, 21), (0, 0, 0, 0))
+    for x in range(8, 13):
+        for y in range(8, 13):
+            image.putpixel((x, y), (10, 10, 10, 255))
+
+    outlined = make_app_icon.add_light_outline(image)
+    # Just outside the opaque square there is now a soft halo...
+    assert outlined.getpixel((7, 10))[3] > 0
+    # ...while far corners stay fully transparent.
+    assert outlined.getpixel((0, 0))[3] == 0
+    # The artwork itself is unchanged and opaque.
+    assert outlined.getpixel((10, 10)) == (10, 10, 10, 255)
+
+
 def test_app_resource_path_and_titlebar_constants() -> None:
     pytest.importorskip("tkinter")
     import app

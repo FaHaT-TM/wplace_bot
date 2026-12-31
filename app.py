@@ -75,14 +75,12 @@ class PlaceBotGUI:
         self.root.minsize(TITLEBAR_MIN_WIDTH, TITLEBAR_MIN_HEIGHT)
 
         if IS_WINDOWS:
-            # Frameless custom window (setup_ui builds the rounded shell);
-            # set the AppUserModelID before the window becomes visible so
-            # the taskbar groups the window under our app icon.
+            # Set the AppUserModelID before the window becomes visible so
+            # the taskbar groups the window under our app icon. The
+            # frameless style itself is applied later via after(10, ...)
+            # (see _setup_custom_window): touching override-redirect/WinAPI
+            # during CustomTkinter construction can crash startup on Win10.
             self._set_app_user_model_id()
-            try:
-                self.root.overrideredirect(True)
-            except tk.TclError:
-                pass
 
         try:
             self.root.tk.call("tk", "scaling", 1.0)
@@ -149,7 +147,8 @@ class PlaceBotGUI:
         self.process_queue()
         self.root.after(250, self._trigger_startup_site_sync)
         if self._use_custom_frame:
-            self._finalize_custom_frame()
+            # Deferred: let CustomTkinter finish building the window first.
+            self.root.after(10, self._setup_custom_window)
         else:
             self._apply_dark_titlebar()
 
@@ -459,17 +458,17 @@ class PlaceBotGUI:
     # -- Custom Windows window frame (frameless rounded window) -------------
 
     def _setup_custom_window_chrome(self) -> ctk.CTkFrame:
-        """Make the window frameless/rounded and return the outer shell frame."""
+        """Create the rounded outer shell frame for the custom window.
+
+        Only the shell is built here; the frameless style, transparent key
+        color and taskbar pinning are applied deferred in
+        ``_setup_custom_window`` once the window fully exists.
+        """
         try:
-            self.root.overrideredirect(True)
-        except tk.TclError:
-            pass
-        self.root.configure(bg=TRANSPARENT_COLOR, highlightthickness=0)
-        try:
-            self.root.wm_attributes("-transparentcolor", TRANSPARENT_COLOR)
-        except tk.TclError:
+            self.root.configure(bg=TRANSPARENT_COLOR, highlightthickness=0)
+        except Exception:
             logging.getLogger(__name__).debug(
-                "Could not set -transparentcolor window attribute.", exc_info=True
+                "Could not set transparent root background.", exc_info=True
             )
         frame = ctk.CTkFrame(
             self.root,
@@ -490,7 +489,7 @@ class PlaceBotGUI:
             shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
             shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
             shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
-        except (AttributeError, OSError):
+        except Exception:
             logging.getLogger(__name__).debug(
                 "Could not set AppUserModelID.", exc_info=True
             )
@@ -501,11 +500,13 @@ class PlaceBotGUI:
         if ico_path.exists():
             try:
                 self.root.iconbitmap(default=str(ico_path))
-            except tk.TclError:
+            except Exception:  # noqa: BLE001 - icon is cosmetic, never fatal
                 try:
                     self.root.iconbitmap(str(ico_path))
-                except tk.TclError:
-                    pass
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "Could not set .ico window icon.", exc_info=True
+                    )
         png_path = app_resource_path("assets/icon.png")
         if not png_path.exists():
             return
@@ -515,11 +516,11 @@ class PlaceBotGUI:
                 image.resize((32, 32), Image.Resampling.LANCZOS)
             )
             self.root.wm_iconphoto(True, self._window_icon_photo)  # type: ignore[arg-type]
-            title_image = image.resize((20, 20), Image.Resampling.LANCZOS)
+            title_image = image.resize((24, 24), Image.Resampling.LANCZOS)
             self._title_icon = ctk.CTkImage(
-                light_image=title_image, dark_image=title_image, size=(20, 20)
+                light_image=title_image, dark_image=title_image, size=(24, 24)
             )
-        except (OSError, tk.TclError) as exc:
+        except Exception as exc:  # noqa: BLE001 - icon is cosmetic, never fatal
             logging.getLogger(__name__).debug("Could not load app icon: %s", exc)
 
     def _create_title_bar(self, parent: ctk.CTkFrame) -> None:
@@ -536,7 +537,7 @@ class PlaceBotGUI:
 
         if self._title_icon is not None:
             ctk.CTkLabel(bar, image=self._title_icon, text="").pack(
-                side="left", padx=(10, 4), pady=7
+                side="left", padx=(10, 4), pady=5
             )
         ctk.CTkLabel(
             bar,
@@ -619,8 +620,29 @@ class PlaceBotGUI:
         self._toggle_maximize()
 
     def _minimize_window(self) -> None:
-        """Minimize to the taskbar (restored by clicking the taskbar icon)."""
-        self.root.iconify()
+        """Minimize to the taskbar (restored by clicking the taskbar icon).
+
+        Tk's ``iconify()`` raises ``TclError`` ("can't iconify ...
+        override-redirect flag set") on frameless Windows windows, so the
+        custom frame minimizes through WinAPI ``ShowWindow(SW_MINIMIZE)``;
+        the WS_EX_APPWINDOW taskbar button handles the restore.
+        """
+        if IS_WINDOWS and self._use_custom_frame:
+            try:
+                hwnd = self.root.winfo_id()
+                ctypes.windll.user32.ShowWindow(hwnd, 6)  # type: ignore[attr-defined]  # SW_MINIMIZE
+                return
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "ShowWindow(SW_MINIMIZE) failed; falling back to iconify.",
+                    exc_info=True,
+                )
+        try:
+            self.root.iconify()
+        except tk.TclError:
+            logging.getLogger(__name__).debug(
+                "iconify() failed (override-redirect window?).", exc_info=True
+            )
 
     def _toggle_maximize(self) -> None:
         """Toggle between maximized (full screen) and restored geometry."""
@@ -681,34 +703,63 @@ class PlaceBotGUI:
             height = max(TITLEBAR_MIN_HEIGHT, start_h + event.y_root - start_y)
         self.root.geometry(f"{width}x{height}")
 
-    def _finalize_custom_frame(self) -> None:
-        """Pin the frameless window to the taskbar and re-map it.
+    def _setup_custom_window(self) -> None:
+        """Apply the frameless rounded style once the window exists.
 
-        ``overrideredirect`` windows are tool windows by default; clearing
-        ``WS_EX_TOOLWINDOW`` and setting ``WS_EX_APPWINDOW`` gives the window
-        a proper taskbar button (minimize/restore via the taskbar icon).
+        Deferred via ``after(10, ...)`` from ``__init__`` so CustomTkinter
+        finishes creating the window first — touching override-redirect /
+        WinAPI / HWND during construction can crash startup on Windows 10.
+        Every step is isolated in its own ``try`` block: a failure is logged
+        and never aborts application startup.
         """
-        if not IS_WINDOWS:
+        if not IS_WINDOWS or not self._use_custom_frame:
             return
+        logger = logging.getLogger(__name__)
         try:
             self.root.update_idletasks()
-            hwnd = self.root.winfo_id()
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-            user32.GetWindowLongW.restype = ctypes.c_int
-            exstyle = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
-            exstyle = (exstyle & ~0x00000080) | 0x00040000  # ^TOOLWINDOW | APPWINDOW
-            user32.SetWindowLongW(hwnd, -20, exstyle)
-        except (AttributeError, OSError, tk.TclError):
-            logging.getLogger(__name__).debug(
-                "Could not pin frameless window to the taskbar.", exc_info=True
+        except Exception:
+            logger.debug(
+                "update_idletasks before custom window setup failed.",
+                exc_info=True,
             )
         try:
-            self.root.withdraw()
-            self.root.deiconify()
-            self.root.lift()
-            self.root.focus_force()
-        except tk.TclError:
-            pass
+            self.root.overrideredirect(True)
+        except Exception:
+            logger.debug("Could not enable override-redirect.", exc_info=True)
+        try:
+            self.root.wm_attributes("-transparentcolor", TRANSPARENT_COLOR)
+        except Exception:
+            logger.debug("Could not set -transparentcolor.", exc_info=True)
+        try:
+            self._pin_window_to_taskbar()
+        except Exception:
+            logger.debug("Could not pin window to the taskbar.", exc_info=True)
+        # Re-map so the style changes (frameless, taskbar button) take effect.
+        for remap in (self.root.withdraw, self.root.deiconify, self.root.lift):
+            try:
+                remap()
+            except Exception:
+                logger.debug("Window re-map step failed.", exc_info=True)
+
+    def _pin_window_to_taskbar(self) -> None:
+        """Give the frameless window a taskbar button (WS_EX_APPWINDOW).
+
+        ``overrideredirect`` windows are tool windows by default; clearing
+        ``WS_EX_TOOLWINDOW`` and setting ``WS_EX_APPWINDOW`` makes minimize
+        and restore-via-taskbar-icon work like a normal window.
+        """
+        hwnd = self.root.winfo_id()
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_int
+        user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        user32.SetWindowLongW.restype = ctypes.c_int
+        exstyle = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+        exstyle = (exstyle & ~0x00000080) | 0x00040000  # ^TOOLWINDOW | APPWINDOW
+        user32.SetWindowLongW(hwnd, -20, exstyle)
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED |
+        # SWP_NOOWNERZORDER — apply the new extended style immediately.
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0200)
 
     def _open_path_in_os(self, target_path: str, label: str) -> None:
         """Open a file or directory in the OS default viewer / file manager."""
