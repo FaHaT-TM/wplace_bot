@@ -137,6 +137,8 @@ class PlaceBotGUI:
         self._window_icon_photo: ImageTk.PhotoImage | None = None
         self._is_maximized: bool = False
         self._restore_geometry: str = ""
+        self._is_minimized: bool = False
+        self._saved_geometry: str = ""
         self._drag_offset_x: int = 0
         self._drag_offset_y: int = 0
         self._virtual_rect: tuple[int, int, int, int] | None = None
@@ -162,6 +164,7 @@ class PlaceBotGUI:
         self.process_queue()
         self.root.after(250, self._trigger_startup_site_sync)
         if self._use_custom_frame:
+            self.root.bind("<Map>", self._on_window_mapped)
             # Deferred: let CustomTkinter finish building the window first.
             self.root.after(10, self._setup_custom_window)
         else:
@@ -651,29 +654,86 @@ class PlaceBotGUI:
         self._toggle_maximize()
 
     def _minimize_window(self) -> None:
-        """Minimize to the taskbar (restored by clicking the taskbar icon).
+        """Minimize to the taskbar via Tk iconify (restored by taskbar click).
 
-        Tk's ``iconify()`` raises ``TclError`` ("can't iconify ...
-        override-redirect flag set") on frameless Windows windows, so the
-        custom frame minimizes through WinAPI ``ShowWindow(SW_MINIMIZE)``;
-        the WS_EX_APPWINDOW taskbar button handles the restore.
+        Neither plain approach works on a frameless Windows window:
+        ``iconify()`` raises ``TclError`` ("can't iconify ...
+        override-redirect flag set"), and minimizing through WinAPI
+        without ``WS_MINIMIZEBOX`` leaves a clipped mini-frame hanging.
+        So: save the geometry, temporarily drop override-redirect,
+        iconify like a normal window, and let the ``<Map>`` handler
+        re-apply the frameless style when the window is restored.
         """
-        if IS_WINDOWS and self._use_custom_frame:
+        logger = logging.getLogger(__name__)
+        if not self._use_custom_frame:
             try:
-                hwnd = self.root.winfo_id()
-                ctypes.windll.user32.ShowWindow(hwnd, 6)  # type: ignore[attr-defined]  # SW_MINIMIZE
-                return
+                self.root.iconify()
             except Exception:
-                logging.getLogger(__name__).debug(
-                    "ShowWindow(SW_MINIMIZE) failed; falling back to iconify.",
-                    exc_info=True,
-                )
+                logger.debug("iconify() failed.", exc_info=True)
+            return
+        try:
+            self._saved_geometry = self.root.geometry()
+        except Exception:
+            logger.debug("Could not save geometry before minimize.", exc_info=True)
+        try:
+            self.root.overrideredirect(False)
+            self.root.update_idletasks()
+        except Exception:
+            logger.debug(
+                "Could not temporarily disable override-redirect.", exc_info=True
+            )
         try:
             self.root.iconify()
-        except tk.TclError:
-            logging.getLogger(__name__).debug(
-                "iconify() failed (override-redirect window?).", exc_info=True
-            )
+            self._is_minimized = True
+        except Exception:
+            logger.debug("iconify() failed after style toggle.", exc_info=True)
+            try:
+                self.root.overrideredirect(True)
+            except Exception:
+                logger.debug(
+                    "Could not re-enable override-redirect after failed "
+                    "minimize.",
+                    exc_info=True,
+                )
+
+    def _on_window_mapped(self, _event: tk.Event) -> None:
+        """Re-apply the frameless style after the window is un-minimized.
+
+        Bound to ``<Map>``: when the user restores the window from the
+        taskbar after ``_minimize_window`` temporarily disabled
+        override-redirect, put the custom frame back exactly as it was —
+        override-redirect on, transparent key color, taskbar styles and
+        the pre-minimize geometry.
+        """
+        if not getattr(self, "_is_minimized", False):
+            return
+        logger = logging.getLogger(__name__)
+        try:
+            if self.root.state() != "normal":
+                return
+        except Exception:
+            logger.debug("Could not query window state on Map event.", exc_info=True)
+            return
+        self._is_minimized = False
+        try:
+            self.root.overrideredirect(True)
+            self.root.update_idletasks()
+        except Exception:
+            logger.debug("Could not re-enable override-redirect.", exc_info=True)
+        try:
+            self.root.configure(bg=TRANSPARENT_COLOR, highlightthickness=0)
+            self.root.wm_attributes("-transparentcolor", TRANSPARENT_COLOR)
+        except Exception:
+            logger.debug("Could not re-apply transparent key color.", exc_info=True)
+        try:
+            self._pin_window_to_taskbar()
+        except Exception:
+            logger.debug("Could not re-apply taskbar styles.", exc_info=True)
+        if self._saved_geometry:
+            try:
+                self.root.geometry(self._saved_geometry)
+            except Exception:
+                logger.debug("Could not restore pre-minimize geometry.", exc_info=True)
 
     def _toggle_maximize(self) -> None:
         """Toggle between maximized (full screen) and restored geometry."""
@@ -893,6 +953,10 @@ class PlaceBotGUI:
         exstyle = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
         exstyle = (exstyle & ~0x00000080) | 0x00040000  # ^TOOLWINDOW | APPWINDOW
         user32.SetWindowLongW(hwnd, -20, exstyle)
+        # WS_MINIMIZEBOX so taskbar clicks on the app icon minimize and
+        # restore the window like a normal top-level window.
+        style = user32.GetWindowLongW(hwnd, -16)  # GWL_STYLE
+        user32.SetWindowLongW(hwnd, -16, style | 0x00020000)  # WS_MINIMIZEBOX
         # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED |
         # SWP_NOOWNERZORDER — apply the new extended style immediately.
         user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0200)
