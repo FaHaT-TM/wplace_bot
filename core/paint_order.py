@@ -10,9 +10,12 @@ in which the pixels are actually clicked is decided here:
 - ``right_to_left``  : right-to-left columns (``-x, y``)
 - ``center_out``     : center of the group's bounding box outwards
 - ``edges_in``       : edges of the bounding box inwards to the center
-- ``outline_first``  : outline pixels first, then interior fill
+- ``outline_first``  : onion-peel layers over the whole drawing
+  (outer contour first), angular order per layer, colors grouped
+  inside each layer
 - ``wave_snake``     : boustrophedon rows (alternate direction per row)
-- ``random_scatter`` : shuffled order
+- ``random_scatter`` : fully shuffled across all colors (no color
+  grouping; palette switches whenever the color changes)
 
 Sorting is always applied per color group (see
 :func:`apply_paint_order_to_plan`), preserving the planner's palette-switch
@@ -22,8 +25,10 @@ click points are carried along unchanged.
 
 from __future__ import annotations
 
+import math
 import random
-from dataclasses import dataclass, replace
+from collections import deque
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 DEFAULT_PAINT_ORDER_ID: str = "bottom_to_top"
@@ -82,7 +87,7 @@ PAINT_ORDER_MODES: dict[str, PaintOrderMode] = {
     "outline_first": PaintOrderMode(
         id="outline_first",
         name="Outline First",
-        description="Paint the outline of each shape first, then fill inside.",
+        description="Paint layer by layer from the outer contour to the center.",
     ),
     "wave_snake": PaintOrderMode(
         id="wave_snake",
@@ -92,7 +97,7 @@ PAINT_ORDER_MODES: dict[str, PaintOrderMode] = {
     "random_scatter": PaintOrderMode(
         id="random_scatter",
         name="Random (Scatter)",
-        description="Random order within each color (natural scatter fill).",
+        description="Random across all colors (natural scatter fill).",
     ),
 }
 
@@ -143,6 +148,48 @@ def _bbox_center(positions: list[tuple[int, int]]) -> tuple[float, float]:
     ys = [p[1] for p in positions]
     return ((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
 
+_NEIGHBOR_OFFSETS: tuple[tuple[int, int], ...] = tuple(
+    (dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (dx, dy) != (0, 0)
+)
+
+
+def _layer_index_map(
+    positions: list[tuple[int, int]] | tuple[tuple[int, int], ...],
+) -> dict[tuple[int, int], int]:
+    """Onion-peel layer index per position over the FULL set (8-neighbors).
+
+    Layer 0 is the outer contour: pixels with at least one of their 8
+    neighbors outside the set. Removing layer 0 exposes layer 1 (pixels
+    that now have a missing neighbor), and so on to the center. Computed
+    with a multi-source BFS — the graph distance from the boundary equals
+    the peel iteration index — so it stays O(n) even for large areas.
+    """
+    present = set(positions)
+    layer_of: dict[tuple[int, int], int] = {}
+    queue: deque[tuple[int, int]] = deque()
+    for x, y in present:
+        if any((x + dx, y + dy) not in present for dx, dy in _NEIGHBOR_OFFSETS):
+            layer_of[(x, y)] = 0
+            queue.append((x, y))
+    while queue:
+        x, y = queue.popleft()
+        next_layer = layer_of[(x, y)] + 1
+        for dx, dy in _NEIGHBOR_OFFSETS:
+            neighbor = (x + dx, y + dy)
+            if neighbor in present and neighbor not in layer_of:
+                layer_of[neighbor] = next_layer
+                queue.append(neighbor)
+    return layer_of
+
+
+def _angle_of(pos: tuple[int, int], center: tuple[float, float]) -> float:
+    """Polar angle of ``pos`` around ``center`` (for circular traversal)."""
+    return math.atan2(pos[1] - center[1], pos[0] - center[0])
+
+
+def _dist2_of(pos: tuple[int, int], center: tuple[float, float]) -> float:
+    return (pos[0] - center[0]) ** 2 + (pos[1] - center[1]) ** 2
+
 
 def sort_targets(
     targets: list[PaintTarget] | tuple[PaintTarget, ...],
@@ -183,26 +230,23 @@ def sort_targets(
             return sorted(items, key=lambda t: (_dist2(t), -_pos(t)[1], _pos(t)[0]))
         return sorted(items, key=lambda t: (-_dist2(t), -_pos(t)[1], _pos(t)[0]))
     if mode_id == "outline_first":
-        present = {_pos(t) for t in items}
-
-        def _is_outline(target: PaintTarget) -> bool:
-            x, y = _pos(target)
-            return (
-                (x - 1, y) not in present
-                or (x + 1, y) not in present
-                or (x, y - 1) not in present
-                or (x, y + 1) not in present
-            )
-
-        outline = sorted(
-            (t for t in items if _is_outline(t)),
-            key=lambda t: (-_pos(t)[1], _pos(t)[0]),
+        # Onion-peel layers (8-neighbor) over this set, then walk each
+        # layer angularly around the set's center instead of row by row.
+        # At plan level the peel runs over ALL colors combined (see
+        # _outline_plan); here the given list is the whole set.
+        positions = [_pos(t) for t in items]
+        layer_of = _layer_index_map(positions)
+        center = _bbox_center(positions)
+        return sorted(
+            items,
+            key=lambda t: (
+                layer_of[_pos(t)],
+                _angle_of(_pos(t), center),
+                _dist2_of(_pos(t), center),
+                _pos(t)[0],
+                _pos(t)[1],
+            ),
         )
-        interior = sorted(
-            (t for t in items if not _is_outline(t)),
-            key=lambda t: (-_pos(t)[1], _pos(t)[0]),
-        )
-        return outline + interior
     if mode_id == "wave_snake":
         # Rows bottom-to-top; even rows left-to-right, odd rows right-to-left
         # so the cursor never jumps across the canvas between rows.
@@ -219,18 +263,162 @@ def sort_targets(
     return shuffled
 
 
-def apply_paint_order_to_plan(plan: Any, mode: Any, rng: Any = None) -> Any:
-    """Return a copy of ``plan`` with each color entry's targets reordered.
+def _segment_entry(entry: Any, targets: list[PaintTarget]) -> Any:
+    """Copy of ``entry`` narrowed to one contiguous run of its targets.
 
-    The reorder is applied **inside each color group**, preserving the
-    planner's palette-switch optimization (entries, counts, and swatches are
-    untouched). Works with the real frozen :class:`PaintPlan` dataclass and
-    with duck-typed plan doubles used in tests.
+    Used to restructure a plan into (layer, color) or same-color-run
+    segments for the outline/scatter modes while keeping every entry
+    field (swatch point, rgb, counts, estimate) honest for the worker.
+    """
+    overrides: dict[str, Any] = {"targets": tuple(targets)}
+    planned = getattr(entry, "planned_count", None)
+    if isinstance(planned, int) and planned > 0:
+        overrides["planned_count"] = len(targets)
+        overrides["matched_count"] = len(targets)
+        estimated = getattr(entry, "estimated_seconds", None)
+        if isinstance(estimated, (int, float)):
+            overrides["estimated_seconds"] = estimated * len(targets) / planned
+    if _is_dataclass_instance(entry):
+        allowed = {f.name for f in fields(entry)}
+        return replace(
+            entry, **{k: v for k, v in overrides.items() if k in allowed}
+        )
+    data = {
+        **vars(entry),
+        **{
+            k: v
+            for k, v in overrides.items()
+            if k == "targets" or k in vars(entry)
+        },
+    }
+    return type(entry)(**data)
+
+
+def _coalesce_segments(
+    entries: tuple[Any, ...], ordered: list[tuple[int, PaintTarget]]
+) -> list[Any]:
+    """Group consecutive same-entry targets into segment entries.
+
+    The worker clicks a palette swatch once per segment, so coalescing
+    makes it switch color exactly when the next pixel's color differs
+    from the current one — never more often than the order requires.
+    """
+    segments: list[Any] = []
+    current_index: int | None = None
+    current: list[PaintTarget] = []
+    for idx, target in ordered:
+        if idx != current_index:
+            if current and current_index is not None:
+                segments.append(_segment_entry(entries[current_index], current))
+            current_index = idx
+            current = []
+        current.append(target)
+    if current and current_index is not None:
+        segments.append(_segment_entry(entries[current_index], current))
+    return segments
+
+
+def _flat_targets(
+    entries: tuple[Any, ...],
+) -> list[tuple[int, PaintTarget]]:
+    """Flatten all entries to ``(entry_index, target)`` pairs, plan order."""
+    return [
+        (idx, target)
+        for idx, entry in enumerate(entries)
+        for target in (getattr(entry, "targets", ()) or ())
+    ]
+
+
+def _with_entries(plan: Any, segments: list[Any]) -> Any:
+    """Return a copy of ``plan`` with restructured entries.
+
+    Also refreshes ``active_color_switches`` to match the segment count
+    when the plan carries that field.
+    """
+    updates: dict[str, Any] = {"color_entries": tuple(segments)}
+    switches = max(0, len(segments) - 1)
+    if _is_dataclass_instance(plan):
+        allowed = {f.name for f in fields(plan)}
+        if "active_color_switches" in allowed:
+            updates["active_color_switches"] = switches
+        return replace(
+            plan, **{k: v for k, v in updates.items() if k in allowed}
+        )
+    data = {**vars(plan), **updates}
+    if "active_color_switches" not in vars(plan):
+        data.pop("active_color_switches", None)
+    return type(plan)(**data)
+
+
+def _outline_plan(plan: Any, entries: tuple[Any, ...]) -> Any:
+    """Onion-peel (``outline_first``) ordering across the whole drawing.
+
+    Layers are computed over the combined pixel set of ALL colors; the
+    final sequence is layer-major (entire outer contour first, then the
+    next inner contour, ...), colors grouped inside each layer in plan
+    entry order, and pixels walked angularly around the drawing center
+    inside each color run. The plan is rebuilt as (layer, color)
+    segments so live painting and Dry Run both trace the contour inward.
+    """
+    flat = _flat_targets(entries)
+    if not flat:
+        return plan
+    positions = [target[0] for _, target in flat]
+    layer_of = _layer_index_map(positions)
+    center = _bbox_center(positions)
+    ordered = sorted(
+        flat,
+        key=lambda item: (
+            layer_of[item[1][0]],
+            item[0],
+            _angle_of(item[1][0], center),
+            _dist2_of(item[1][0], center),
+            item[1][0][0],
+            item[1][0][1],
+        ),
+    )
+    return _with_entries(plan, _coalesce_segments(entries, ordered))
+
+
+def _scatter_plan(plan: Any, entries: tuple[Any, ...], rng: Any) -> Any:
+    """Random (Scatter): shuffle ALL pixels together, ignoring color groups.
+
+    Every coordinate travels with its target color; the shuffled stream
+    is coalesced into same-color runs (segments), so the worker takes
+    the next random pixel and clicks the palette swatch exactly when
+    its color differs from the current one — the drawing appears
+    chaotically all over the canvas in mixed colors at once.
+    """
+    flat = _flat_targets(entries)
+    (rng if rng is not None else random).shuffle(flat)
+    return _with_entries(plan, _coalesce_segments(entries, flat))
+
+
+def apply_paint_order_to_plan(plan: Any, mode: Any, rng: Any = None) -> Any:
+    """Return a copy of ``plan`` with targets reordered by the paint mode.
+
+    Most modes reorder **inside each color group**, preserving the
+    planner's palette-switch optimization (entries, counts, and swatches
+    are untouched). Two modes restructure the plan instead:
+
+    - ``outline_first``: onion-peel layers over the whole drawing,
+      rebuilt as (layer, color) segments;
+    - ``random_scatter``: the whole pixel stream shuffled across colors,
+      rebuilt as same-color run segments.
+
+    In both cases the worker (live and Dry Run alike) simply walks the
+    resulting entries and clicks a swatch whenever the segment's color
+    changes. Works with the real frozen :class:`PaintPlan` dataclass
+    and with duck-typed plan doubles used in tests.
     """
     entries = getattr(plan, "color_entries", ()) or ()
     if not entries:
         return plan
     mode_id = normalize_paint_order(mode)
+    if mode_id == "outline_first":
+        return _outline_plan(plan, entries)
+    if mode_id == "random_scatter":
+        return _scatter_plan(plan, entries, rng)
     new_entries: list[Any] = []
     for entry in entries:
         targets = getattr(entry, "targets", ()) or ()
