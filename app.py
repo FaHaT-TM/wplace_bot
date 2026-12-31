@@ -25,6 +25,8 @@ from core import (
     AnalysisWorker,
     BotWorker,
     DataManager,
+    compute_virtual_screen_bounds,
+    detect_monitors,
     format_duration,
     get_config,
     get_logger,
@@ -137,6 +139,7 @@ class PlaceBotGUI:
         self._restore_geometry: str = ""
         self._drag_offset_x: int = 0
         self._drag_offset_y: int = 0
+        self._virtual_rect: tuple[int, int, int, int] | None = None
         self._resize_start: tuple[int, int, int, int] | None = None
         self._resize_axis: str = "both"
 
@@ -485,6 +488,11 @@ class PlaceBotGUI:
         frame = ctk.CTkFrame(
             self.root,
             fg_color=WINDOW_BG,
+            # Corner areas outside corner_radius are filled with bg_color;
+            # it MUST be the exact transparent key color, otherwise CTk
+            # guesses a theme grey from the plain tk.Tk parent and the
+            # rounded corners show a grey halo instead of transparency.
+            bg_color=TRANSPARENT_COLOR,
             corner_radius=WINDOW_CORNER_RADIUS,
             border_width=1,
             border_color=WINDOW_BORDER,
@@ -616,16 +624,27 @@ class PlaceBotGUI:
             return
         self._drag_offset_x = event.x_root - self.root.winfo_x()
         self._drag_offset_y = event.y_root - self.root.winfo_y()
+        self._virtual_rect = self._compute_virtual_rect()
 
     def _on_titlebar_drag_motion(self, event: tk.Event) -> None:
-        """Move the frameless window while dragging the title bar."""
+        """Move the frameless window while dragging the title bar.
+
+        Bounds are the full virtual desktop (all monitors), not the
+        primary screen: secondary monitors may start beyond the primary
+        width or at negative coordinates. Only a small grabbable strip
+        of the window is kept on-screen so it can never be lost.
+        """
         if self._is_maximized:
             return
         x = event.x_root - self._drag_offset_x
         y = event.y_root - self._drag_offset_y
-        x = max(-50, min(x, self.root.winfo_screenwidth() - 80))
-        y = max(0, min(y, self.root.winfo_screenheight() - 40))
-        self.root.geometry(f"+{x}+{y}")
+        left, top, vwidth, vheight = (
+            self._virtual_rect or self._compute_virtual_rect()
+        )
+        width = self.root.winfo_width()
+        x = max(left - width + 120, min(x, left + vwidth - 120))
+        y = max(top, min(y, top + vheight - 40))
+        self.root.geometry(f"{x:+d}{y:+d}")
 
     def _on_titlebar_double_click(self, _event: tk.Event) -> None:
         """Toggle maximize/restore on title-bar double-click."""
@@ -666,9 +685,14 @@ class PlaceBotGUI:
                 self._maximize_button.configure(text="□")
             return
         self._restore_geometry = self.root.geometry()
-        width = self.root.winfo_screenwidth()
-        height = self.root.winfo_screenheight()
-        self.root.geometry(f"{width}x{height}+0+0")
+        work_area = self._current_monitor_work_area()
+        if work_area is not None:
+            wx, wy, wwidth, wheight = work_area
+            self.root.geometry(f"{wwidth}x{wheight}{wx:+d}{wy:+d}")
+        else:
+            width = self.root.winfo_screenwidth()
+            height = self.root.winfo_screenheight()
+            self.root.geometry(f"{width}x{height}+0+0")
         self._is_maximized = True
         if self._maximize_button is not None:
             self._maximize_button.configure(text="❐")
@@ -733,6 +757,79 @@ class PlaceBotGUI:
             height = max(TITLEBAR_MIN_HEIGHT, start_h + event.y_root - start_y)
         self.root.geometry(f"{width}x{height}")
 
+    def _compute_virtual_rect(self) -> tuple[int, int, int, int]:
+        """Virtual-desktop rect ``(left, top, width, height)`` over all monitors.
+
+        Uses the existing multi-monitor detection (``GetSystemMetrics``
+        ``SM_XVIRTUALSCREEN`` etc. on Windows), so dragging works across
+        every display — including monitors left of the primary (negative
+        coordinates). Falls back to the primary screen size if detection
+        is unavailable.
+        """
+        try:
+            return compute_virtual_screen_bounds(detect_monitors())
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Could not detect monitors; using primary screen for drag bounds.",
+                exc_info=True,
+            )
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _current_monitor_work_area(self) -> tuple[int, int, int, int] | None:
+        """Work area ``(x, y, width, height)`` of the window's current monitor.
+
+        ``MonitorFromWindow`` + ``GetMonitorInfoW`` -> ``rcWork`` keeps the
+        maximized window on the monitor it is currently on and clear of
+        the Windows taskbar. ``None`` when unavailable (the caller then
+        falls back to the primary screen size).
+        """
+        if not IS_WINDOWS:
+            return None
+        try:
+
+            class _RECT(ctypes.Structure):
+                _fields_ = [
+                    ("left", ctypes.c_long),
+                    ("top", ctypes.c_long),
+                    ("right", ctypes.c_long),
+                    ("bottom", ctypes.c_long),
+                ]
+
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", ctypes.c_ulong),
+                    ("rcMonitor", _RECT),
+                    ("rcWork", _RECT),
+                    ("dwFlags", ctypes.c_ulong),
+                ]
+
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32.MonitorFromWindow.restype = ctypes.c_void_p
+            user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            hmonitor = user32.MonitorFromWindow(self.root.winfo_id(), 2)
+            if not hmonitor:
+                return None
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            user32.GetMonitorInfoW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(_MONITORINFO),
+            ]
+            user32.GetMonitorInfoW.restype = ctypes.c_int
+            if not user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+                return None
+            rc = info.rcWork
+            width = int(rc.right - rc.left)
+            height = int(rc.bottom - rc.top)
+            if width <= 0 or height <= 0:
+                return None
+            return (int(rc.left), int(rc.top), width, height)
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Could not query current monitor work area.", exc_info=True
+            )
+            return None
+
     def _setup_custom_window(self) -> None:
         """Apply the frameless rounded style once the window exists.
 
@@ -756,6 +853,15 @@ class PlaceBotGUI:
             self.root.overrideredirect(True)
         except Exception:
             logger.debug("Could not enable override-redirect.", exc_info=True)
+        try:
+            # Root background, shell bg_color and the colorkey must all be
+            # the exact same hex (#010101), otherwise the areas outside
+            # the rounded corners show a grey halo instead of transparency.
+            self.root.configure(bg=TRANSPARENT_COLOR, highlightthickness=0)
+        except Exception:
+            logger.debug(
+                "Could not re-assert transparent root background.", exc_info=True
+            )
         try:
             self.root.wm_attributes("-transparentcolor", TRANSPARENT_COLOR)
         except Exception:
