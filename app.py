@@ -77,7 +77,7 @@ class PlaceBotGUI:
         if IS_WINDOWS:
             # Frameless custom window (setup_ui builds the rounded shell);
             # set the AppUserModelID before the window becomes visible so
-            # the taskbar groups the window under our wolf icon.
+            # the taskbar groups the window under our app icon.
             self._set_app_user_model_id()
             try:
                 self.root.overrideredirect(True)
@@ -130,7 +130,7 @@ class PlaceBotGUI:
         self._resize_start: tuple[int, int, int, int] | None = None
         self._resize_axis: str = "both"
 
-        # Load the wolf icon (window/taskbar + title-bar glyph). Must run
+        # Load the app icon (window/taskbar + title-bar glyph). Must run
         # after the attribute defaults above so they don't overwrite it.
         self._setup_app_icon()
 
@@ -264,7 +264,7 @@ class PlaceBotGUI:
         """Create the main UI layout."""
         if IS_WINDOWS:
             # Custom frameless window: rounded shell with a custom title bar
-            # (wolf icon + title + menus + window buttons). Tabs and all
+            # (app icon + title + menus + window buttons). Tabs and all
             # other logic below stay untouched.
             self._use_custom_frame = True
             window_frame = self._setup_custom_window_chrome()
@@ -496,7 +496,7 @@ class PlaceBotGUI:
             )
 
     def _setup_app_icon(self) -> None:
-        """Set the wolf icon for the window/taskbar and the title-bar glyph."""
+        """Set the app icon for the window/taskbar and the title-bar glyph."""
         ico_path = app_resource_path("assets/icon.ico")
         if ico_path.exists():
             try:

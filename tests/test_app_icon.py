@@ -75,6 +75,44 @@ def test_remove_white_background_preserves_enclosed_white() -> None:
     assert rgba.getpixel((5, 5))[3] >= 250
 
 
+def test_background_black_classifier() -> None:
+    assert make_app_icon._is_background_black((0, 0, 0))
+    assert make_app_icon._is_background_black((12, 10, 18))
+    # Saturated artwork colors are not backdrop black.
+    assert not make_app_icon._is_background_black((250, 140, 14))
+    assert not make_app_icon._is_background_black((220, 30, 30))
+
+
+def test_transparent_source_enclosed_hole_filled() -> None:
+    """Cutout sources: border-connected transparency stays, holes are filled."""
+    image = Image.new("RGBA", (7, 7), (0, 0, 0, 0))
+    for x in range(1, 6):
+        for y in (1, 5):
+            image.putpixel((x, y), (10, 10, 10, 255))
+    for y in range(1, 6):
+        for x in (1, 5):
+            image.putpixel((x, y), (10, 10, 10, 255))
+
+    out = make_app_icon.to_transparent_rgba(image)
+    assert out.getpixel((0, 0))[3] == 0  # border-connected gap stays transparent
+    assert out.getpixel((3, 3))[3] == 255  # enclosed hole becomes opaque
+
+
+def test_black_background_source_removed() -> None:
+    """Dark-backdrop sources: border-connected near-black becomes transparent."""
+    image = Image.new("RGB", (11, 11), (0, 0, 0))
+    for x in range(3, 8):
+        for y in range(3, 8):
+            image.putpixel((x, y), (220, 30, 30))
+
+    out = make_app_icon.to_transparent_rgba(image)
+    assert out.getpixel((0, 0))[3] == 0
+    # Center stays (near-)opaque; exact 255 is softened by the edge blur on
+    # this tiny synthetic image.
+    assert out.getpixel((5, 5))[3] >= 200
+    assert out.getpixel((5, 5))[:3] == (220, 30, 30)
+
+
 def test_app_resource_path_and_titlebar_constants() -> None:
     pytest.importorskip("tkinter")
     import app
